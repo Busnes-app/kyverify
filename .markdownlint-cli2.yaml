@@ -1,0 +1,6 @@
+config:
+  default: true
+  MD013: false # prose is wrapped by hand; tables and links run long
+ignores:
+  - "node_modules/**"
+  - ".claude/**"
