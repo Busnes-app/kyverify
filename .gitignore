@@ -1,0 +1,7 @@
+node_modules/
+dist/
+*.zip
+*.crx
+*.xpi
+.DS_Store
+.claude/
