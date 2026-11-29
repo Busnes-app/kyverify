@@ -1,5 +1,7 @@
 # KyVerify
 
+Shipped as **Zentri Verify**. KyVerify is the repo and technical name.
+
 KyVerify is a browser extension for Chrome, Firefox and Edge. It verifies any Ky install, the
 hosted Zentri service and self-hosted installs alike. It does three things:
 

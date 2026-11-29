@@ -17,7 +17,10 @@ Bitwarden fork for KyVault, built later. The two never merge, and KyVerify never
 password-manager code. KyVerify stays small, changes rarely, and every update is reviewed (§8).
 
 The merged specs call KyVerify "the Ky browser extension", "the extension" or "Zentri Guard".
-All of these mean KyVerify. In this spec, "Zentri" means only the hosted service.
+All of these mean KyVerify. **Zentri Verify** is its display name in the stores and in all
+user-facing copy (owner, 29 Nov); the repo and technical name stay `kyverify` and KyVerify. In
+this spec, "Zentri" means the hosted service and the company that runs it, including its report
+endpoint (§3).
 
 References. A prefix names the repo:
 
@@ -40,9 +43,9 @@ References. A prefix names the repo:
 | 6. "Require KyVerify" against a hostile server | **Full enforcement at launch.** Members' clients (KyVerify and the native apps) refuse to wrap keys to browser devices that aren't KyVerify. The policy is signed by the Enterprise steward key, so a server can't forge or drop it. This changes the Key Steward statement format; the steward spec is amended to match. | §5 |
 | 7. Firefox for Android | **Never.** Mobile uses the native apps, which are the verified path. | §7 |
 | 8. Unlock passphrase | Optional. Enterprise policy can require it. | §6 |
-| 9. Mismatch reports | Local and exportable, plus an Enterprise admin endpoint set in managed config. Never sent to Zentri automatically. | §3 |
+| 9. Mismatch reports | Local and exportable; sent to the Enterprise admin endpoint when managed config sets one; **and an opt-in option, off by default, to send a minimal report to Zentri** at a report endpoint separate from every app server. Only for official Ky release manifests. Enterprise managed config can force the Zentri option off. (Changed by the owner, 29 Nov; it replaced "never sent to Zentri".) | §3 |
 | 10. How long an old release stays valid | The signer sets `min_sequence` by hand at each release. | §1 |
-| 11. Name | **KyVerify**, Ky-branded like KyAuth, because it verifies any Ky install, self-hosted included. ("KyGuard" is taken.) The password extension is the **KyVault extension**. One extension ID per store, pinned in the managed policy docs. | throughout |
+| 11. Name | **KyVerify**, Ky-branded like KyAuth, because it verifies any Ky install, self-hosted included. ("KyGuard" is taken.) The shipped display name is **Zentri Verify**; the repo and technical name stay `kyverify`/KyVerify. The password extension is the **KyVault extension**. One extension ID per store, pinned in the managed policy docs. | throughout |
 
 ## Earlier owner decisions this design follows (28–29 Nov 2026)
 
@@ -303,17 +306,140 @@ KyVerify then does four things:
    KyVerify's own page: what failed (path and hash), which release it expected, and what to
    do.
 3. **A report** (owner Q9). KyVerify writes a local, signed record of the mismatch: origin,
-   app, release, path, expected and actual hash, time.
-   - The user can always see and export it.
-   - If managed config sets `report_endpoint` (an HTTPS URL), KyVerify also sends the record
-     there. That is the Enterprise admin's own endpoint.
-   - KyVerify never sends a report to Zentri, or anywhere else, on its own. Sending reports to
-     Zentri would tell it which origins a user visits, and a hostile Zentri server is one of
-     the parties being checked.
+   app, release, path, expected and actual hash, time. Where it goes is set out in
+   "Mismatch reports" below.
 4. **Steward operations stop.** A steward access in progress in that browser profile aborts
    before any re-wrap, whatever the tab.
 
 The CSP stays in force while the page is red: unlisted code keeps being refused.
+
+### Mismatch reports
+
+Owner Q9, as changed on 29 Nov. A report can go to three places:
+
+- **Local, always.** The user can always see the record in KyVerify's own page and export it.
+  It never leaves the browser unless one of the next two applies.
+- **The Enterprise admin.** If managed config sets `report_endpoint` (an HTTPS URL), KyVerify
+  sends the full local record there without asking. That is the Enterprise admin's own
+  endpoint. The admin chose it, on devices the admin manages.
+- **Zentri, if the user opts in.** The rest of this section designs that option.
+
+**Opt-in, off by default.** On a mismatch, KyVerify's own mismatch page (never the server page)
+asks: "Send this report to Zentri security?" It shows the exact payload below, with Send and
+Don't send. A "Remember my choice" box turns the answer into a setting, which the user can
+change in KyVerify's settings: Ask each time (the default), Always send, or Never send.
+
+- Why opt-in: a report says that this browser opened this origin. That is the user's to share.
+  Silent sending would turn every KyVerify install into a telemetry source, and the extension
+  people install for distrust of servers would phone home.
+- Why the option exists at all: a mismatch on an official release is evidence that a server,
+  a CDN or our own build was tampered with. A local record helps one user. Reports sent to us
+  let Zentri spot a targeted attack across installs and act on it: revoke, raise
+  `min_sequence`, warn the install's operator.
+- **Enterprise managed config overrides the user:**
+  - `zentri_reports: "off"` removes the question and the setting. Reports go only to the
+    Enterprise endpoint, if one is set, and stay local otherwise;
+  - `report_endpoint` alone forces reporting on, to the Enterprise's own endpoint.
+
+  Managed config can't force reports to Zentri without the user's choice: Zentri gets a
+  report only when a person said yes.
+
+**A minimal payload.** These fields, and nothing else:
+
+```json
+{
+  "type": "kyverify-report/1",
+  "report_id": "<128 random bits, base64url>",
+  "origin": "https://drive.zentri.me",
+  "app": "kydrive-web",
+  "channel": "stable",
+  "sequence": 42,
+  "kind": "hash-mismatch",
+  "resources": [
+    {"path": "/assets/index-3f9a.js", "expected": "sha384-…", "observed": "sha384-…"}
+  ],
+  "kyverify_version": "1.0.0",
+  "browser": {"name": "firefox", "version": "151"}
+}
+```
+
+- `app`, `channel` and `sequence` name the release. A `sequence` means nothing without its app
+  and channel.
+- `kind` is the mismatch kind from the list above. For a kind with no file hash, such as a CSP
+  violation or a service worker, `resources` lists what KyVerify saw, and `observed` may be
+  absent.
+- `path` is the path only. KyVerify strips the query and the fragment, because a query string
+  can carry user data and a fragment can carry a key (KyDrive guest links).
+- `browser.version` is the major version only. That is enough to reproduce a browser bug, and
+  it adds less to a fingerprint than the full build string.
+- **Left out:** user ID, account, org, device, cookies, tokens, page content, file names,
+  browsing history, the time of day (the server stamps the day it got the report), and any
+  stable install ID.
+- `report_id` is fresh for every report, so two reports from one browser can't be linked by
+  it. Zentri uses it only to deduplicate retries.
+
+**The endpoint is separate from every app server:** `https://reports.zentri.me`, pinned in the
+KyVerify package.
+
+- Why: a hostile app server is one of the parties being checked. If reports went to the app
+  server, or through the page, the server under suspicion could read, drop or answer them.
+  KyVerify sends reports from its background context, never through the page, and the page
+  gets no signal that a report was sent.
+- It runs on its own hosts, with its own deploy credentials and none of the app servers'
+  database or secrets. So a compromised app server can't read or suppress reports. This
+  doesn't protect against Zentri the company: for that, the user keeps the local record, and
+  releases stay in the public Sigsum log.
+- **TLS, and a pin in KyVerify.** Reports go over HTTPS only. Browser extensions get no API to
+  pin a TLS certificate before the request body is sent: Chrome and Edge expose no
+  certificate at all, and Firefox's `webRequest.getSecurityInfo` sees it only after the
+  upload starts (both unproven until checked at build). So KyVerify pins the endpoint's key
+  at the payload: it seals the report with HPKE to a report public key pinned in the package,
+  with a backup key pinned beside it. A TLS interceptor, a hostile CA or a wrong DNS answer
+  gets only ciphertext. On Firefox, KyVerify also checks the server's SPKI hash against the
+  pins and stops sending on a mismatch. A new report key ships in a KyVerify update, like the
+  release keys (§1).
+- **No IP addresses kept beyond abuse limiting.** The endpoint keeps no access logs with IP
+  addresses. The rate limiter keeps a keyed hash of each client IP in memory, under a key that
+  rotates every 24 hours. After 24 hours the hashes are gone. Reports are kept 90 days, then
+  only aggregate counts per app, release and kind remain.
+
+**Only for official Ky release manifests.** KyVerify offers the Zentri option only when the
+expected release is a manifest signed by the Ky release key pinned in KyVerify, with a valid
+Sigsum proof (§1).
+
+- Why: Zentri can act only on its own releases. A report about someone else's build tells
+  Zentri nothing it can check, and it would leak a private install's origin to us for
+  nothing.
+- **A self-hosted install that runs its own signed builds:** reports go to that install's
+  admin, through managed `report_endpoint`, or stay local. Never to Zentri. (Today KyVerify
+  trusts only the Ky release key, so such builds don't verify at all. Any later pin of an
+  install's own release key keeps this rule.)
+- **A missing or malformed manifest** has no official release to compare with. On the
+  built-in hosted origins KyVerify may still offer the option, with `sequence` set to the
+  highest it has seen. On other origins it doesn't.
+- **A self-hosted install that runs official Ky builds** can be reported. The prompt shows the
+  origin, so the user sees that Zentri would learn the install's domain.
+
+**Rate limits.**
+
+- **Per browser, in KyVerify:** at most one Zentri report per origin and release in 24 hours,
+  and at most five a day in total. Over the limit, KyVerify keeps the report local and says so.
+  A hostile page that triggers mismatches on purpose can't make a browser flood the endpoint.
+- **At the endpoint:** a limit per IP hash (above), and a 4 KiB size cap. It has no browser ID
+  to limit by, by design.
+
+**A flood of false reports.** Anyone can send a report: there is no account to check, by
+design.
+
+- The endpoint drops a report whose `app`, `channel`, `sequence` and `expected` hashes don't
+  match a release in the Sigsum log. A forger has to name real releases.
+- A report never triggers anything by itself. Nothing is revoked and no user sees a warning
+  because of reports. A human triages, and acts only on a mismatch Zentri reproduces: by
+  fetching the file from the hosted origin, from more than one network, or with the
+  self-hosted install's operator.
+- Triage counts distinct IP hashes per release and path, so one sender looks like one sender.
+- So a flood can cost triage time and hide a real report in noise. It can't change a verdict,
+  a release or anything a user sees.
 
 ### Honest limits: what KyVerify can't see
 
@@ -378,18 +504,23 @@ The in-page text below is a convenience. A hostile page can draw anything, inclu
 
 ### Product copy
 
-The copy names the server the user trusts. "Zentri" appears only on the hosted service's
-origins, which KyVerify and the apps know from the built-in list (§1).
+The copy calls KyVerify by its display name, **Zentri Verify**, everywhere. The notice names
+the server the user trusts: "Zentri" appears in it only on the hosted service's origins, which
+KyVerify and the apps know from the built-in list (§1).
 
 | Where | When | Copy |
 | --- | --- | --- |
 | Page header, wherever encrypted content is shown; always on, not dismissable | No KyVerify, or the page isn't verified | Hosted: **"Code not verified: you're trusting Zentri's server for this page."** Self-hosted: **"Code not verified: you're trusting this server for this page."** |
-| Page header | Verified, Firefox | **"Verified by KyVerify. Check the shield in your toolbar."** |
-| Page header | Verified, Chrome or Edge | **"Scripts verified by KyVerify. Check the shield in your toolbar."** |
+| Page header | Verified, Firefox | **"Verified by Zentri Verify. Check the shield in your toolbar."** |
+| Page header | Verified, Chrome or Edge | **"Scripts verified by Zentri Verify. Check the shield in your toolbar."** |
 | KyVerify pop-up | Green shield, Firefox | "This page's code, layout and styles match release `<version>` of `<app>`, signed and publicly logged." |
-| KyVerify pop-up | Green shield, Chrome or Edge | "This page's scripts match release `<version>` of `<app>`, signed and publicly logged. **Chrome and Edge don't let KyVerify check the page's HTML and CSS.** The server could still change the page's text and layout, and anything you type into the page goes to the server. Your keys never leave KyVerify." |
-| KyVerify first run, and user help | Chrome and Edge installs | The same limit, in one sentence: "On Chrome and Edge, KyVerify checks scripts, but not HTML and CSS." |
-| Page, in place of encrypted content | `require_kyverify` is on and KyVerify is missing or the page isn't verified | "Your organisation requires KyVerify to open encrypted content." With the install link, and on mobile a link to the native app. |
+| KyVerify pop-up | Green shield, Chrome or Edge | "This page's scripts match release `<version>` of `<app>`, signed and publicly logged. **Chrome and Edge don't let Zentri Verify check the page's HTML and CSS.** The server could still change the page's text and layout, and anything you type into the page goes to the server. Your keys never leave Zentri Verify." |
+| KyVerify first run, and user help | Chrome and Edge installs | The same limit, in one sentence: "On Chrome and Edge, Zentri Verify checks scripts, but not HTML and CSS." |
+| Page, in place of encrypted content | `require_kyverify` is on and KyVerify is missing or the page isn't verified | "Your organisation requires Zentri Verify to open encrypted content." With the install link, and on mobile a link to the native app. |
+| KyVerify mismatch page | A mismatch on an official Ky release, the setting is Ask each time, and managed config hasn't turned the option off | **"Send this report to Zentri security?"** Under it: "This sends only what's shown below: the site, the release, the file hashes that didn't match, and your Zentri Verify and browser versions. No account, no cookies, no page content." Buttons **Send** and **Don't send**, and a box **"Remember my choice"**. |
+| KyVerify mismatch page | After sending | "Report sent to Zentri security. A copy stays here." |
+| KyVerify mismatch page | Over the rate limit | "Report saved here. Zentri Verify sends at most five reports a day." |
+| KyVerify settings | Always | "Mismatch reports to Zentri: Ask each time / Always send / Never send". Under managed config with `zentri_reports: "off"`: "Your organisation has turned this off." |
 
 The Chrome and Edge limit is stated before plaintext ever shows in a server page on those
 browsers (owner Q4).
@@ -477,7 +608,7 @@ When the effective policy has `require_kyverify: true`, KyVerify and the native 
   device-removal rules, which rotate where the app rotates.
 
 A KyVerify link always starts in KyVerify's own pop-up, and the approval code shows there.
-The approving client's prompt says: "Approve only if this code is in the KyVerify toolbar
+The approving client's prompt says: "Approve only if this code is in the Zentri Verify toolbar
 pop-up, not in a web page."
 
 Server pages still refuse, as before. Under the policy the app servers refuse to register a
@@ -514,7 +645,8 @@ Admin-pushed browser policy adds a layer no server can change:
    - `require_verified: true`: KyVerify refuses key operations for any tab not verified;
    - `require_unlock_passphrase: true` (owner Q8);
    - `steward_fingerprint`: the steward spec's managed pin, §10 there;
-   - `report_endpoint`: the Enterprise endpoint for mismatch reports (owner Q9).
+   - `report_endpoint`: the Enterprise endpoint for mismatch reports (owner Q9, §3);
+   - `zentri_reports: "off"`: removes the option to send reports to Zentri (§3).
 3. **With KyVerify installed, the CSP rules apply to every enrolled origin anyway.** Only
    signed release code runs there, and signed release code obeys the policy.
 
@@ -717,6 +849,9 @@ KyVerify follows the merged steward spec
 | Thief of a copied browser profile | Read KyVerify's stored keys | The unlock passphrase, optional or required by policy (§6). Without it, the profile is the boundary. |
 | Malicious extension, malware, or a compromised browser | Read the page or KyVerify | Out of scope (§3). |
 | Log operator, alone or with some witnesses | Show KyVerify a split view of the log | KyVerify needs cosignatures from a threshold of independent witnesses. |
+| Zentri, the report endpoint's operator, or anyone watching it | Learn who reported, and what they browse | Opt-in, off by default; the user sees the exact payload. No user, account, cookie, page content or stable install ID; a fresh random `report_id`; path without query or fragment; major browser version only. No IP access logs; rate-limit IP hashes in memory under a key rotated every 24 hours; reports kept 90 days. Only official Ky releases are offered. **Residual:** the report shows that someone at that IP visited that origin, and the origin of a self-hosted install running official builds; Zentri sees the IP while the request is served (§3). |
+| Anyone | Spoof reports: frame an honest install, or flood triage | Reports carry no authority: nothing is revoked or shown to users because of them. The endpoint drops reports naming no logged release. Humans act only on a mismatch Zentri reproduces. Per-browser limits in KyVerify, per-IP-hash limits at the endpoint, triage counted by distinct IP hashes. **Residual:** a flood can cost triage time and bury a real report (§3). |
+| Hostile server, or a release-key thief | Use the report endpoint as an oracle: learn whether an attack was noticed, or whether a user reports | The endpoint answers every well-formed report with the same `202` and returns nothing about other reports. KyVerify reads only the status code, and no answer changes a verdict. Reports go from KyVerify's background context to a pinned endpoint separate from every app server, sealed to a pinned key, so the page and its server get no signal. Nothing about reports is published per release. |
 
 Residual risks, accepted by the owner on 29 Nov:
 
@@ -745,7 +880,8 @@ Residual risks, accepted by the owner on 29 Nov:
    - Chrome and Edge `declarativeNetRequest` rules;
    - Firefox filter;
    - service worker and cache handling;
-   - badge, notifications, the mismatch report and its export and managed endpoint;
+   - badge, notifications, the mismatch report and its export, managed endpoint and opt-in
+     Zentri report;
    - origin enrolment and managed config.
 4. **The KyVerify crypto core and boundary:** wasm builds, key store and unlock passphrase,
    device link with the `kyverify` kind, KyVerify's viewer and editor pages.
@@ -754,7 +890,9 @@ Residual risks, accepted by the owner on 29 Nov:
    pane switches, the device kind in each app's device record, and the wrap refusals in
    KyVerify and each native app.
 7. **The steward page and access**, per the steward spec's build plan step 1.
-8. **Distribution:** reproducible packaging, the store-watch job, and listings. The owner creates
+8. **The report endpoint** (`reports.zentri.me`): its own hosts and deploy credentials, the
+   HPKE report key and its backup, the release check, rate limits and 90-day retention.
+9. **Distribution:** reproducible packaging, the store-watch job, and listings. The owner creates
    the store accounts.
 
 ## 11. Gates before KyVerify says "verified" on a browser
@@ -778,8 +916,13 @@ after that browser's script gates pass (§6).
   refused; a chain cut off below the highest serial a client has seen is refused; with
   `require_kyverify` on, KyVerify and each native app wrap nothing to a `page` device or a
   device with no signed kind, and refuse to approve a `page` link.
-- **Reports:** a mismatch report goes to the managed `report_endpoint` and nowhere else; with
-  no endpoint set, nothing leaves the browser.
+- **Reports:** with no `report_endpoint` and the Zentri setting at its default, nothing leaves
+  the browser until the user chooses Send. A mismatch report goes to the managed
+  `report_endpoint`; with `zentri_reports: "off"` the question never shows and nothing goes to
+  Zentri. A Zentri report holds only the §3 fields, the query and fragment are stripped, it is
+  sealed to the pinned report key, it is never offered for a release not signed by the Ky
+  release key, and the per-browser limits hold. The page gets no signal that a report was
+  sent.
 - **Reproducibility:** two clean builds on different hosts give identical packages; a store
   package matches its tag after store files are removed.
 
