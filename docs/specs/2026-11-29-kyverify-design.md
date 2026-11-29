@@ -420,7 +420,7 @@ Sigsum proof (§1).
 - **A self-hosted install that runs official Ky builds** can be reported. The prompt shows the
   origin, so the user sees that Zentri would learn the install's domain.
 
-**Rate limits.**
+**Rate limits.** There are two layers:
 
 - **Per browser, in KyVerify:** at most one Zentri report per origin and release in 24 hours,
   and at most five a day in total. Over the limit, KyVerify keeps the report local and says so.
