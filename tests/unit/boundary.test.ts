@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolveEnrolledOrigins } from "../../src/config/origins.js";
+import {
+  extractHttpsOrigin,
+  normalizeHttpsOrigin,
+  originToMatchPattern,
+  resolveEnrolledOrigins,
+} from "../../src/config/origins.js";
 import {
   authorizeVerifiedPageSender,
   DocumentVerdictStore,
@@ -194,4 +199,70 @@ test("VerbRateLimiter caps requests per (tab, verb) within window", () => {
   assert.equal(limiter.allow(2, "get-status", 3000), true);
   // After window slides, tab 1 allowed again.
   assert.equal(limiter.allow(1, "get-status", 12_000), true);
+});
+
+test("origin normalization and match-pattern builder reject wildcards, <all_urls>, and non-HTTPS", () => {
+  for (const bad of [
+    "<all_urls>",
+    "https://*/*",
+    "https://*",
+    "https://*.example.com",
+    "https://*.example.com/",
+    "https://sub.*.example.com",
+    "http://drive.example.com",
+    "https://user:pass@drive.example.com",
+    "https://drive.example.com/path",
+  ]) {
+    assert.equal(normalizeHttpsOrigin(bad), null, `normalizeHttpsOrigin must reject ${bad}`);
+    assert.equal(originToMatchPattern(bad), null, `originToMatchPattern must reject ${bad}`);
+  }
+  assert.equal(extractHttpsOrigin("https://*.example.com/"), null);
+  assert.equal(extractHttpsOrigin("https://*/index.html"), null);
+  assert.equal(normalizeHttpsOrigin("https://drive.example.com"), "https://drive.example.com");
+  assert.equal(
+    originToMatchPattern("https://drive.example.com:8443"),
+    "https://drive.example.com/*",
+  );
+});
+
+test("permission-missing verdict revokes verified state and is refused by authorizeVerifiedPageSender", () => {
+  const enrolled = resolveEnrolledOrigins([], []);
+  const verdicts = new DocumentVerdictStore();
+  verdicts.setVerdict(
+    { tabId: 9, documentId: "doc-perm" },
+    {
+      kind: "verified",
+      origin: "https://drive.zentri.me",
+      app: "kydrive-web",
+      version: "2026.12.1",
+      channel: "stable",
+      sequence: 42,
+      permittedSequences: [42],
+      commit: "0123456789abcdef0123456789abcdef01234567",
+      officialKyRelease: true,
+    },
+  );
+
+  const updated = verdicts.markPermissionMissingForOrigins(
+    new Set(["https://drive.zentri.me"]),
+    "host-permission-revoked",
+  );
+  assert.equal(updated.length, 1);
+  assert.equal(updated[0]?.tabId, 9);
+  assert.equal(updated[0]?.verdict.kind, "permission-missing");
+
+  const auth = authorizeVerifiedPageSender({
+    sender: {
+      extensionId: "ext-abc",
+      senderId: "ext-abc",
+      senderOrigin: "https://drive.zentri.me",
+      frameId: 0,
+      tabId: 9,
+      documentId: "doc-perm",
+      requireDocumentId: true,
+    },
+    enrolledOrigins: enrolled,
+    verdicts,
+  });
+  assert.equal(auth.ok, false);
 });

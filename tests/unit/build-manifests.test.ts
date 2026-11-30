@@ -32,10 +32,24 @@ test("built Chrome, Edge, and Firefox manifests satisfy all spec security constr
     assert.equal(csp.includes("wasm-unsafe-eval"), false);
     assert.ok(csp.includes("script-src 'self'"));
 
-    // No <all_urls> in required host_permissions.
+    // No <all_urls> or wildcard host in required host_permissions.
     const hosts = (manifest["host_permissions"] as string[] | undefined) ?? [];
     assert.equal(hosts.includes("<all_urls>"), false);
     assert.equal(hosts.includes("https://*/*"), false);
+    assert.deepEqual(hosts, [
+      "https://drive.zentri.me/*",
+      "https://mail.zentri.me/*",
+      "https://messages.zentri.me/*",
+      "https://notes.zentri.me/*",
+      "https://raw.githubusercontent.com/Busnes-app/kyverify-releases/*",
+      "https://reports.zentri.me/*",
+    ]);
+
+    // Optional host permissions allow narrow per-origin runtime HTTPS grants on Chrome, Edge, and Firefox 128+ MV3,
+    // without requesting <all_urls>.
+    const optionalHosts = (manifest["optional_host_permissions"] as string[] | undefined) ?? [];
+    assert.deepEqual(optionalHosts, ["https://*/*"]);
+    assert.equal(optionalHosts.includes("<all_urls>"), false);
 
     if (target === "firefox") {
       // Owner Q7: NEVER Firefox for Android.
@@ -56,6 +70,18 @@ test("built Chrome, Edge, and Firefox manifests satisfy all spec security constr
       const code = readFileSync(path.join(distDir, target, scriptRel), "utf8");
       assert.equal(/\beval\s*\(/.test(code), false, `${target}/${scriptRel} must not call eval`);
       assert.equal(/\bnew\s+Function\s*\(/.test(code), false, `${target}/${scriptRel} must not call new Function`);
+    }
+
+    // Content script must NEVER request permissions or trigger enrolment.
+    const bridgeCode = readFileSync(path.join(distDir, target, "content/bridge.js"), "utf8");
+    assert.equal(bridgeCode.includes("permissions.request"), false);
+    assert.equal(bridgeCode.includes("enrol-origin"), false);
+
+    // UI pages must NEVER request <all_urls> or wildcard host patterns.
+    for (const uiScript of ["ui/popup.js", "ui/settings.js"]) {
+      const code = readFileSync(path.join(distDir, target, uiScript), "utf8");
+      assert.equal(code.includes("<all_urls>"), false, `${target}/${uiScript} must not reference <all_urls>`);
+      assert.equal(code.includes("https://*/*"), false, `${target}/${uiScript} must not request https://*/*`);
     }
   }
 });
