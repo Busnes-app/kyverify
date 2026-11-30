@@ -3192,3 +3192,153 @@ test("failed syncEnforcementRules during refresh is retried on subsequent refres
   assert.equal(hello.verified, true);
   assert.equal(hello.status?.version, "2026.12.2");
 });
+
+test("delayed mismatch persistence across navigation to a non-enrolled origin keeps the tab badge cleared", async () => {
+  const fx = await makeTestTrustFixture();
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let holdMismatchSave = false;
+  let markSaveStarted!: () => void;
+  const saveStarted = new Promise<void>((r) => {
+    markSaveStarted = r;
+  });
+  let releaseSave!: () => void;
+  const saveGate = new Promise<void>((r) => {
+    releaseSave = r;
+  });
+
+  const fake = createFakeExtensionApi({ firefox: false });
+  const origSet = fake.api.storage.local.set;
+  fake.api.storage.local.set = async (items) => {
+    if (holdMismatchSave && "kyverify.mismatchRecords" in items) {
+      holdMismatchSave = false;
+      markSaveStarted();
+      await saveGate;
+    }
+    return origSet(items);
+  };
+
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  await navigateChrome(fake, controller, {
+    tabId: 90,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+    documentId: "doc-enrolled-90",
+  });
+  assert.equal(fake.badgeByTab.get(90), "OK");
+
+  // Trigger a mismatch whose saveMismatchRecords() is delayed.
+  holdMismatchSave = true;
+  const mismatchPromise = controller.handleMessage(
+    { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/delayed.js" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-enrolled-90",
+      tab: { id: 90, url: "https://drive.zentri.me/" },
+    },
+  );
+  await saveStarted;
+
+  // While saveMismatchRecords is pending, tab 90 navigates to a non-enrolled origin (clearing active doc + badge).
+  await controller.handleMainFrameCommit({
+    tabId: 90,
+    frameId: 0,
+    url: "https://unrelated.example/",
+    documentId: "doc-unrelated-90",
+  });
+  assert.equal(fake.badgeByTab.get(90), "");
+
+  // Release delayed save -> badge on unrelated.example MUST remain cleared (NOT overwritten to "!")!
+  releaseSave();
+  await mismatchPromise;
+  assert.equal(fake.badgeByTab.get(90), "");
+});
+
+test("failed saveZentriPreference during send with remember=true clears dispatch state so retry or decline works", async () => {
+  const fx = await makeTestTrustFixture();
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let failPrefSave = false;
+  const fake = createFakeExtensionApi({ firefox: false });
+  const origSet = fake.api.storage.local.set;
+  fake.api.storage.local.set = async (items) => {
+    if (failPrefSave && "kyverify.zentriPreference" in items) {
+      failPrefSave = false;
+      throw new Error("QuotaExceededError");
+    }
+    return origSet(items);
+  };
+
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  await controller.handleMessage(
+    { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/quota.js" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-quota",
+      tab: { id: 91, url: "https://drive.zentri.me/" },
+    },
+  );
+  const state = (await controller.handleMessage(
+    { type: "kyverify:ui:get-settings-state" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  )) as { readonly mismatchRecords: readonly LocalMismatchRecord[] };
+  const recordId = state.mismatchRecords[0]?.id;
+  assert.ok(recordId);
+
+  // Send with remember=true fails on preference storage write -> dispatch state MUST NOT stay stuck!
+  failPrefSave = true;
+  const errResp = (await fake.triggerRuntimeMessage(
+    { type: "kyverify:ui:respond-zentri-report", id: recordId, action: "send", remember: true },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
+  )) as { readonly ok: boolean; readonly error?: string };
+  assert.equal(errResp.ok, false);
+  assert.equal(errResp.error, "internal-error");
+
+  // Subsequent decline succeeds cleanly (NOT rejected with already-dispatched)!
+  const declineResp = (await controller.handleMessage(
+    { type: "kyverify:ui:respond-zentri-report", id: recordId, action: "decline", remember: false },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
+  )) as { readonly ok: boolean; readonly status: string };
+  assert.equal(declineResp.ok, true);
+  assert.equal(declineResp.status, "declined");
+});

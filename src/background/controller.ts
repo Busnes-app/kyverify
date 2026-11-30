@@ -639,7 +639,7 @@ export class KyVerifyController {
     this.mismatchRecords = nextRecords;
     await saveMismatchRecords(this.api, this.mismatchRecords);
     const activeDocAfterSave = this.verdicts.getActiveDocumentId(params.tabId);
-    if (!isStaleDoc && (activeDocAfterSave === null || activeDocAfterSave === params.documentId)) {
+    if (!isStaleDoc && activeDocAfterSave === params.documentId) {
       await updateTabBadge(this.api, params.tabId, verdict);
     }
     await showMismatchNotification(this.api, recordId, params.origin, params.kind);
@@ -1883,8 +1883,15 @@ export class KyVerifyController {
         this.zentriDispatchState.set(recordId, "sending");
 
         if (remember) {
-          this.zentriPreference = "always";
-          await saveZentriPreference(this.api, "always");
+          const prevPref = this.zentriPreference;
+          try {
+            this.zentriPreference = "always";
+            await saveZentriPreference(this.api, "always");
+          } catch (err: unknown) {
+            this.zentriPreference = prevPref;
+            this.zentriDispatchState.delete(recordId);
+            throw err;
+          }
         }
 
         const nextStatus = await this.enqueueZentriSend(async () => {
