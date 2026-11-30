@@ -240,5 +240,14 @@ export interface WebExtensionApi {
         }) => void,
       ): void;
     };
+    readonly onErrorOccurred?: {
+      addListener(
+        cb: (details: {
+          readonly tabId: number;
+          readonly frameId: number;
+          readonly url?: string;
+        }) => void,
+      ): void;
+    };
   };
 }

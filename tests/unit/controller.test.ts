@@ -2566,6 +2566,11 @@ test("Firefox tracks every release used by a document and invalidates when a sty
   htmlRec.filter.ondata?.({ data: toBufferSource(html42) });
   htmlRec.filter.onstop?.();
   await waitForFilterDone(htmlRec);
+  await controller.handleMainFrameCommit({
+    tabId: 60,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+  });
 
   // 2. Document loads release-40 stylesheet (/assets/index-77d0.css).
   await fake.triggerBeforeRequest({
@@ -3079,6 +3084,11 @@ test("stale Firefox subresource mismatch from previous document does not clobber
   docARec.filter.ondata?.({ data: toBufferSource(goodHtml) });
   docARec.filter.onstop?.();
   await waitForFilterDone(docARec);
+  await controller.handleMainFrameCommit({
+    tabId: 80,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+  });
 
   await fake.triggerBeforeRequest({
     requestId: "req-doc-a-slow-css",
@@ -3103,6 +3113,11 @@ test("stale Firefox subresource mismatch from previous document does not clobber
   docBRec.filter.ondata?.({ data: toBufferSource(goodHtml) });
   docBRec.filter.onstop?.();
   await waitForFilterDone(docBRec);
+  await controller.handleMainFrameCommit({
+    tabId: 80,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+  });
   assert.equal(fake.badgeByTab.get(80), "OK");
 
   // 3. Now Doc A's stale stylesheet finishes with tampered bytes -> MUST NOT clobber Doc B's verdict or badge!
@@ -4885,6 +4900,11 @@ test("Firefox coordinates refresh and header/body policy snapshots so v2 HTML is
   assert.equal(rec2.closed, true);
   const written2 = bytesToUtf8(rec2.chunks[0] ?? new Uint8Array(0));
   assert.equal(written2, "<!doctype html><html><body>ff-v2</body></html>");
+  await controller.handleMainFrameCommit({
+    tabId: 107,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+  });
 
   const hello2 = (await controller.handleMessage(
     { type: "kyverify:cs:hello" },
@@ -5110,4 +5130,152 @@ test("concurrent origin enrollments serialize content-script registration withou
   const matches = fake.getRegisteredScripts()[0]?.matches ?? [];
   assert.equal(matches.includes("https://drive.concurrent-a.example/*"), true);
   assert.equal(matches.includes("https://drive.concurrent-b.example/*"), true);
+});
+
+test("Firefox requires a matching navigation commit before publishing verification and discards pending results on error", async () => {
+  const fx = await makeTestTrustFixture();
+  const goodHtml = utf8ToBytes("<!doctype html><html><body>ff-commit-gate</body></html>");
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      sequence: 42,
+      min_sequence: 39,
+      htmlBytes: goodHtml,
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  const fake = createFakeExtensionApi({ firefox: true });
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "firefox", majorVersion: "151" },
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  // 1. Body verification succeeds WITHOUT a commit (e.g. Content-Disposition: attachment download):
+  // badge and page authorization MUST remain unverified!
+  await fake.triggerBeforeRequest({
+    requestId: "req-ff-download",
+    url: "https://drive.zentri.me/",
+    tabId: 110,
+    frameId: 0,
+    type: "main_frame",
+  });
+  const dlRec = fake.getFilterRecord("req-ff-download");
+  assert.ok(dlRec);
+  dlRec.filter.ondata?.({ data: toBufferSource(goodHtml) });
+  dlRec.filter.onstop?.();
+  await waitForFilterDone(dlRec);
+
+  assert.equal(fake.badgeByTab.get(110), "");
+  const dlHello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      tab: { id: 110, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(dlHello.verified, false);
+
+  // Navigation error discards the pending body verification so a subsequent commit cannot reuse it.
+  await controller.handleMainFrameError({
+    tabId: 110,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+  });
+  await controller.handleMainFrameCommit({
+    tabId: 110,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+  });
+  const afterErrorHello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      tab: { id: 110, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(afterErrorHello.verified, false);
+  assert.equal(fake.badgeByTab.get(110), "");
+
+  // 2. Order A (onstop BEFORE onCommitted): unverified before commit, verified after commit.
+  await fake.triggerBeforeRequest({
+    requestId: "req-ff-order-a",
+    url: "https://drive.zentri.me/",
+    tabId: 111,
+    frameId: 0,
+    type: "main_frame",
+  });
+  const recA = fake.getFilterRecord("req-ff-order-a");
+  assert.ok(recA);
+  recA.filter.ondata?.({ data: toBufferSource(goodHtml) });
+  recA.filter.onstop?.();
+  await waitForFilterDone(recA);
+  assert.equal(fake.badgeByTab.get(111), "");
+
+  await controller.handleMainFrameCommit({
+    tabId: 111,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+  });
+  assert.equal(fake.badgeByTab.get(111), "OK");
+  const helloA = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      tab: { id: 111, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(helloA.verified, true);
+
+  // 3. Order B (onCommitted BEFORE onstop): unverified before onstop, verified after onstop.
+  await fake.triggerBeforeRequest({
+    requestId: "req-ff-order-b",
+    url: "https://drive.zentri.me/",
+    tabId: 112,
+    frameId: 0,
+    type: "main_frame",
+  });
+  const recB = fake.getFilterRecord("req-ff-order-b");
+  assert.ok(recB);
+  recB.filter.ondata?.({ data: toBufferSource(goodHtml) });
+
+  await controller.handleMainFrameCommit({
+    tabId: 112,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+  });
+  assert.equal(fake.badgeByTab.get(112), "");
+
+  recB.filter.onstop?.();
+  await waitForFilterDone(recB);
+  assert.equal(fake.badgeByTab.get(112), "OK");
+  const helloB = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      tab: { id: 112, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(helloB.verified, true);
 });

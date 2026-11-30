@@ -200,6 +200,7 @@ export class KyVerifyController {
       readonly app: KyAppId;
       readonly channel: ReleaseChannel;
       committed: boolean;
+      pendingVerified: VerifiedRelease | null;
     }
   >();
   private firefoxUsedSequencesByTab = new Map<
@@ -1010,12 +1011,18 @@ export class KyVerifyController {
       void this.api.tabs.create({ url });
     });
 
-    // Per-document navigation reset.
+    // Per-document navigation reset and failure cleanup.
     this.api.webNavigation?.onCommitted.addListener((details) => {
       if (details.frameId !== 0) {
         return;
       }
       void this.handleMainFrameCommit(details);
+    });
+    this.api.webNavigation?.onErrorOccurred?.addListener((details) => {
+      if (details.frameId !== 0) {
+        return;
+      }
+      void this.handleMainFrameError(details);
     });
 
     // Install Firefox response body verifier OR Chrome/Edge webRequest observer.
@@ -1060,6 +1067,7 @@ export class KyVerifyController {
           app: enrolled.app,
           channel: enrolled.channel,
           committed: false,
+          pendingVerified: null,
         });
         this.firefoxUsedSequencesByTab.set(info.tabId, {
           documentId: info.documentId,
@@ -1072,6 +1080,7 @@ export class KyVerifyController {
           enrolled.app,
           enrolled.channel,
         );
+        void updateTabBadge(this.api, info.tabId, null);
         // Kick off a bounded background refresh if the manifest TTL expired.
         void this.maybeRefreshOrigin(enrolled);
       },
@@ -1080,11 +1089,20 @@ export class KyVerifyController {
         if (current?.documentId === info.documentId) {
           this.inFlightFirefoxMainFrameByTab.delete(info.tabId);
         }
+        const pendingCommit = this.pendingFirefoxCommitByTab.get(info.tabId);
+        if (pendingCommit?.documentId === info.documentId && !pendingCommit.committed) {
+          this.pendingFirefoxCommitByTab.delete(info.tabId);
+          this.firefoxUsedSequencesByTab.delete(info.tabId);
+        }
       },
       onMismatch: (info) => {
         const current = this.inFlightFirefoxMainFrameByTab.get(info.tabId);
         if (current?.documentId === info.documentId) {
           this.inFlightFirefoxMainFrameByTab.delete(info.tabId);
+        }
+        const pendingCommit = this.pendingFirefoxCommitByTab.get(info.tabId);
+        if (pendingCommit?.documentId === info.documentId) {
+          pendingCommit.pendingVerified = null;
         }
         const res: { path: string; expected?: string; observed?: string } = {
           path: info.path,
@@ -1119,9 +1137,18 @@ export class KyVerifyController {
         if (existing?.kind === "mismatch") {
           return;
         }
+        const pendingCommit = this.pendingFirefoxCommitByTab.get(info.tabId);
+        if (
+          pendingCommit === undefined ||
+          pendingCommit.documentId !== info.documentId ||
+          pendingCommit.origin !== info.origin ||
+          pendingCommit.app !== info.matchedRelease.manifest.app ||
+          pendingCommit.channel !== info.matchedRelease.manifest.channel
+        ) {
+          return;
+        }
         // Record HTML sequence alongside any already-verified subresource sequences
-        // for this document, and re-verify ALL used sequences against the live floor
-        // and accepted set before publishing a verified verdict.
+        // for this document.
         const usedTracker = this.firefoxUsedSequencesByTab.get(info.tabId);
         const seqSet =
           usedTracker?.documentId === info.documentId ? usedTracker.sequences : new Set<number>();
@@ -1130,40 +1157,20 @@ export class KyVerifyController {
           documentId: info.documentId,
           sequences: seqSet,
         });
-        const allUsedSeqs = [...seqSet].sort((a, b) => b - a);
 
-        const currentEnrolled = this.enrolledOrigins.get(info.origin);
-        if (
-          currentEnrolled === undefined ||
-          currentEnrolled.app !== info.matchedRelease.manifest.app ||
-          currentEnrolled.channel !== info.matchedRelease.manifest.channel
-        ) {
+        // Hold body verification pending until webNavigation.onCommitted confirms
+        // the navigation committed (e.g. a signed HTML download must never mark the
+        // previously displayed document verified).
+        if (!pendingCommit.committed) {
+          pendingCommit.pendingVerified = info.matchedRelease;
           return;
         }
-        const fk = floorKey(info.matchedRelease.manifest.app, info.matchedRelease.manifest.channel);
-        const liveFloor = this.floors[fk] ?? 0;
-        const liveAccepted = (this.verifiedByOrigin.get(info.origin) ?? []).filter(
-          (r) =>
-            r.manifest.app === info.matchedRelease.manifest.app &&
-            r.manifest.channel === info.matchedRelease.manifest.channel,
+        void this.publishFirefoxVerified(
+          info.tabId,
+          info.documentId,
+          info.origin,
+          info.matchedRelease,
         );
-        const liveAcceptedSeqs = new Set(liveAccepted.map((r) => r.manifest.sequence));
-        if (allUsedSeqs.some((seq) => seq < liveFloor || !liveAcceptedSeqs.has(seq))) {
-          return;
-        }
-        const v: DocumentVerdictState = {
-          kind: "verified",
-          origin: info.origin,
-          app: info.matchedRelease.manifest.app,
-          version: info.matchedRelease.manifest.version,
-          channel: info.matchedRelease.manifest.channel,
-          sequence: info.matchedRelease.manifest.sequence,
-          permittedSequences: allUsedSeqs,
-          commit: info.matchedRelease.manifest.source.commit,
-          officialKyRelease: info.matchedRelease.officialKyRelease,
-        };
-        this.verdicts.setVerdict({ tabId: info.tabId, documentId: info.documentId }, v);
-        void updateTabBadge(this.api, info.tabId, v);
       },
       onSubresourceVerified: (info) => {
         if (this.verdicts.getActiveDocumentId(info.tabId) !== info.documentId) {
@@ -1378,6 +1385,82 @@ export class KyVerifyController {
     });
   }
 
+  private async publishFirefoxVerified(
+    tabId: number,
+    documentId: string,
+    origin: string,
+    matchedRelease: VerifiedRelease,
+  ): Promise<void> {
+    if (this.verdicts.getActiveDocumentId(tabId) !== documentId) {
+      return;
+    }
+    const existing = this.verdicts.getVerdict({ tabId, documentId });
+    if (existing?.kind === "mismatch") {
+      return;
+    }
+    const currentEnrolled = this.enrolledOrigins.get(origin);
+    if (
+      currentEnrolled === undefined ||
+      currentEnrolled.app !== matchedRelease.manifest.app ||
+      currentEnrolled.channel !== matchedRelease.manifest.channel
+    ) {
+      await updateTabBadge(this.api, tabId, null);
+      return;
+    }
+
+    const usedTracker = this.firefoxUsedSequencesByTab.get(tabId);
+    const seqSet =
+      usedTracker?.documentId === documentId ? usedTracker.sequences : new Set<number>();
+    seqSet.add(matchedRelease.manifest.sequence);
+    this.firefoxUsedSequencesByTab.set(tabId, { documentId, sequences: seqSet });
+    const allUsedSeqs = [...seqSet].sort((a, b) => b - a);
+
+    const fk = floorKey(matchedRelease.manifest.app, matchedRelease.manifest.channel);
+    const liveFloor = this.floors[fk] ?? 0;
+    const liveAccepted = (this.verifiedByOrigin.get(origin) ?? []).filter(
+      (r) =>
+        r.manifest.app === matchedRelease.manifest.app &&
+        r.manifest.channel === matchedRelease.manifest.channel,
+    );
+    const liveAcceptedSeqs = new Set(liveAccepted.map((r) => r.manifest.sequence));
+    if (allUsedSeqs.some((seq) => seq < liveFloor || !liveAcceptedSeqs.has(seq))) {
+      await updateTabBadge(this.api, tabId, null);
+      return;
+    }
+
+    const v: DocumentVerdictState = {
+      kind: "verified",
+      origin,
+      app: matchedRelease.manifest.app,
+      version: matchedRelease.manifest.version,
+      channel: matchedRelease.manifest.channel,
+      sequence: matchedRelease.manifest.sequence,
+      permittedSequences: allUsedSeqs,
+      commit: matchedRelease.manifest.source.commit,
+      officialKyRelease: matchedRelease.officialKyRelease,
+    };
+    this.verdicts.setVerdict({ tabId, documentId }, v);
+    await updateTabBadge(this.api, tabId, v);
+  }
+
+  async handleMainFrameError(details: {
+    readonly tabId: number;
+    readonly frameId: number;
+    readonly url?: string;
+  }): Promise<void> {
+    if (details.frameId !== 0) {
+      return;
+    }
+    this.pendingMainFramePolicyByTab.delete(details.tabId);
+    const pendingCommit = this.pendingFirefoxCommitByTab.get(details.tabId);
+    if (pendingCommit !== undefined && !pendingCommit.committed) {
+      this.pendingFirefoxCommitByTab.delete(details.tabId);
+      this.inFlightFirefoxMainFrameByTab.delete(details.tabId);
+      this.firefoxUsedSequencesByTab.delete(details.tabId);
+      await updateTabBadge(this.api, details.tabId, null);
+    }
+  }
+
   async handleMainFrameCommit(details: {
     readonly tabId: number;
     readonly frameId: number;
@@ -1395,6 +1478,9 @@ export class KyVerifyController {
 
     const origin = extractHttpsOrigin(details.url);
     if (origin === null) {
+      this.inFlightFirefoxMainFrameByTab.delete(details.tabId);
+      this.pendingFirefoxCommitByTab.delete(details.tabId);
+      this.firefoxUsedSequencesByTab.delete(details.tabId);
       this.verdicts.clearTab(details.tabId);
       await updateTabBadge(this.api, details.tabId, null);
       return;
@@ -1402,6 +1488,9 @@ export class KyVerifyController {
 
     const enrolled = this.enrolledOrigins.get(origin);
     if (enrolled === undefined) {
+      this.inFlightFirefoxMainFrameByTab.delete(details.tabId);
+      this.pendingFirefoxCommitByTab.delete(details.tabId);
+      this.firefoxUsedSequencesByTab.delete(details.tabId);
       this.verdicts.clearTab(details.tabId);
       await updateTabBadge(this.api, details.tabId, null);
       return;
@@ -1409,10 +1498,10 @@ export class KyVerifyController {
 
     // On Firefox, filterResponseData already reset the tab verdict at main_frame
     // request start and created a one-shot pendingFirefoxCommit entry bound to
-    // that exact filtered navigation. Preserve the filter's verdict (completed or
-    // still in-flight) ONLY when that one-shot entry matches this commit; any
-    // second commit or history/bfcache restore without a fresh filter resets to
-    // unknown so a restored document can never inherit a prior document's verdict.
+    // that exact filtered navigation. Verification is published ONLY after BOTH
+    // body verification and this matching commit succeed; any second commit or
+    // history/bfcache restore without a fresh filter resets to unknown so a
+    // restored document can never inherit a prior document's verdict.
     if (this.isFirefox) {
       const existing = this.verdicts.getActiveTabVerdict(details.tabId);
       const pendingCommit = this.pendingFirefoxCommitByTab.get(details.tabId);
@@ -1435,12 +1524,22 @@ export class KyVerifyController {
         existing.origin === origin &&
         existing.app === enrolled.app
       ) {
-        if (
-          (existing.kind === "verified" && existing.channel === enrolled.channel) ||
-          existing.kind === "mismatch"
-        ) {
+        if (existing.kind === "mismatch") {
           pendingCommit.committed = true;
+          pendingCommit.pendingVerified = null;
           await updateTabBadge(this.api, details.tabId, existing);
+          return;
+        }
+        if (existing.kind === "unknown" && pendingCommit.pendingVerified !== null) {
+          pendingCommit.committed = true;
+          const matched = pendingCommit.pendingVerified;
+          pendingCommit.pendingVerified = null;
+          await this.publishFirefoxVerified(
+            details.tabId,
+            pendingCommit.documentId,
+            origin,
+            matched,
+          );
           return;
         }
         const inFlight = this.inFlightFirefoxMainFrameByTab.get(details.tabId);
