@@ -522,6 +522,10 @@ test("startup installs LOCKDOWN_CSP before fetches and keeps intervening navigat
   });
 
   const timeline: string[] = [];
+  let markFetchStarted!: () => void;
+  const fetchStarted = new Promise<void>((r) => {
+    markFetchStarted = r;
+  });
   let releaseFetch!: () => void;
   const fetchGate = new Promise<void>((r) => {
     releaseFetch = r;
@@ -544,6 +548,7 @@ test("startup installs LOCKDOWN_CSP before fetches and keeps intervening navigat
     fetchFn: async (url) => {
       if (url.includes("kydrive-web")) {
         timeline.push("fetch:start");
+        markFetchStarted();
         await fetchGate;
         return new Response(JSON.stringify(env), { status: 200 });
       }
@@ -553,7 +558,7 @@ test("startup installs LOCKDOWN_CSP before fetches and keeps intervening navigat
 
   controller.registerListeners();
   const initPromise = controller.init();
-  await new Promise((r) => setTimeout(r, 20));
+  await fetchStarted;
 
   // Lockdown DNR rule MUST be installed BEFORE the first manifest network fetch!
   assert.equal(timeline[0], "dnr:lockdown");
@@ -847,7 +852,9 @@ test("Firefox defers interception until enrollment loads and blocks tampered HTM
   });
 
   // Neither request proceeds or attaches a StreamFilter while local enrollment is loading.
-  await new Promise((r) => setTimeout(r, 20));
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise<void>((r) => setImmediate(r));
+  }
   assert.equal(fake.getFilterRecord("req-early-ff"), undefined);
   assert.equal(fake.getFilterRecord("req-other-ff"), undefined);
 
@@ -893,6 +900,10 @@ test("mismatch recorded while manifest refresh is in flight is preserved and nev
   });
 
   let holdNextFetch = false;
+  let markRefreshStarted!: () => void;
+  const refreshStarted = new Promise<void>((r) => {
+    markRefreshStarted = r;
+  });
   let releaseRefresh!: () => void;
   const refreshGate = new Promise<void>((r) => {
     releaseRefresh = r;
@@ -907,6 +918,7 @@ test("mismatch recorded while manifest refresh is in flight is preserved and nev
     fetchFn: async (url) => {
       if (url.includes("kydrive-web")) {
         if (holdNextFetch) {
+          markRefreshStarted();
           await refreshGate;
         }
         return new Response(JSON.stringify(envV1), { status: 200 });
@@ -926,7 +938,7 @@ test("mismatch recorded while manifest refresh is in flight is preserved and nev
     url: "https://drive.zentri.me/",
     documentId: "doc-race",
   });
-  await new Promise((r) => setTimeout(r, 20));
+  await refreshStarted;
 
   await controller.handleMessage(
     {
@@ -1054,6 +1066,10 @@ test("concurrent mismatch during respond-zentri-report updates the original reco
   });
 
   const fake = createFakeExtensionApi({ firefox: false });
+  let markReportStarted!: () => void;
+  const reportStarted = new Promise<void>((r) => {
+    markReportStarted = r;
+  });
   const controller = new KyVerifyController(fake.api, {
     trustAnchors: fx.trustAnchors1of1,
     reportPins: {
@@ -1065,6 +1081,7 @@ test("concurrent mismatch during respond-zentri-report updates the original reco
     browserInfo: { name: "chrome", majorVersion: "141" },
     fetchFn: async (url) => {
       if (url === "https://reports.zentri.me/v1/report") {
+        markReportStarted();
         await reportGate;
         return new Response("", { status: 202 });
       }
@@ -1101,7 +1118,7 @@ test("concurrent mismatch during respond-zentri-report updates the original reco
     { type: "kyverify:ui:respond-zentri-report", id: recordAId, action: "send", remember: false },
     { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
   );
-  await new Promise((r) => setTimeout(r, 20));
+  await reportStarted;
 
   // Concurrently record mismatch B (prepended to mismatchRecords, shifting A from index 0 to 1!).
   await controller.handleMessage(
@@ -1143,6 +1160,10 @@ test("mismatch record is persisted before notification fires so clicking mid-del
     witnesses: [fx.witness1, fx.witness2],
   });
 
+  let markEnterpriseStarted!: () => void;
+  const enterpriseStarted = new Promise<void>((r) => {
+    markEnterpriseStarted = r;
+  });
   let releaseEnterprise!: () => void;
   const enterpriseGate = new Promise<void>((r) => {
     releaseEnterprise = r;
@@ -1171,6 +1192,7 @@ test("mismatch record is persisted before notification fires so clicking mid-del
     browserInfo: { name: "chrome", majorVersion: "141" },
     fetchFn: async (url) => {
       if (url === "https://secops.corp.example/mismatch") {
+        markEnterpriseStarted();
         await enterpriseGate;
         return new Response("", { status: 202 });
       }
@@ -1193,7 +1215,7 @@ test("mismatch record is persisted before notification fires so clicking mid-del
       tab: { id: 1, url: "https://drive.zentri.me/" },
     },
   );
-  await new Promise((r) => setTimeout(r, 20));
+  await enterpriseStarted;
 
   // Notification already fired while enterprise delivery is still pending.
   assert.ok(notifiedRecordId, "notification should fire immediately");
@@ -1263,6 +1285,10 @@ test("out-of-order concurrent sibling refreshes never lower the shared floor or 
   });
 
   let holdCorpRefresh = false;
+  let markCorpStarted!: () => void;
+  const corpStarted = new Promise<void>((r) => {
+    markCorpStarted = r;
+  });
   let releaseCorpRefresh!: () => void;
   const corpGate = new Promise<void>((r) => {
     releaseCorpRefresh = r;
@@ -1282,6 +1308,7 @@ test("out-of-order concurrent sibling refreshes never lower the shared floor or 
     fetchFn: async (url) => {
       if (url.startsWith("https://drive.corp.example/.well-known/kyverify/")) {
         if (holdCorpRefresh) {
+          markCorpStarted();
           await corpGate;
         }
         return new Response(JSON.stringify(envOld), { status: 200 });
@@ -1292,6 +1319,7 @@ test("out-of-order concurrent sibling refreshes never lower the shared floor or 
       if (url.includes("/releases/kydrive-web/stable.json")) {
         if (holdCorpRefresh && !hostedServesNew) {
           // Simulate corp seeing stale feed before hosted sees new feed.
+          markCorpStarted();
           await corpGate;
           return new Response(JSON.stringify(envOld), { status: 200 });
         }
@@ -1313,7 +1341,7 @@ test("out-of-order concurrent sibling refreshes never lower the shared floor or 
     },
     true,
   );
-  await new Promise((r) => setTimeout(r, 20));
+  await corpStarted;
 
   // Meanwhile, hosted origin refreshes and advances the shared floor to 43!
   hostedServesNew = true;
@@ -1658,9 +1686,17 @@ test("respond-zentri-report merges into live record so concurrent enterpriseSent
   });
   const reportKp = await deriveX25519KeyPair(new Uint8Array(32).fill(0x77));
 
+  let markEnterpriseStarted!: () => void;
+  const enterpriseStarted = new Promise<void>((r) => {
+    markEnterpriseStarted = r;
+  });
   let releaseEnterprise!: () => void;
   const enterpriseGate = new Promise<void>((r) => {
     releaseEnterprise = r;
+  });
+  let markZentriStarted!: () => void;
+  const zentriStarted = new Promise<void>((r) => {
+    markZentriStarted = r;
   });
   let releaseZentri!: () => void;
   const zentriGate = new Promise<void>((r) => {
@@ -1696,10 +1732,12 @@ test("respond-zentri-report merges into live record so concurrent enterpriseSent
     browserInfo: { name: "chrome", majorVersion: "141" },
     fetchFn: async (url) => {
       if (url === "https://secops.corp.example/mismatch") {
+        markEnterpriseStarted();
         await enterpriseGate;
         return new Response("", { status: 202 });
       }
       if (url === "https://reports.zentri.me/v1/report") {
+        markZentriStarted();
         await zentriGate;
         return new Response("", { status: 202 });
       }
@@ -1722,7 +1760,7 @@ test("respond-zentri-report merges into live record so concurrent enterpriseSent
       tab: { id: 1, url: "https://drive.zentri.me/" },
     },
   );
-  await new Promise((r) => setTimeout(r, 20));
+  await enterpriseStarted;
   assert.ok(notifiedRecordId);
 
   // User starts sending the Zentri report BEFORE enterprise delivery completes
@@ -1736,7 +1774,7 @@ test("respond-zentri-report merges into live record so concurrent enterpriseSent
     },
     { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
   );
-  await new Promise((r) => setTimeout(r, 20));
+  await zentriStarted;
 
   // Enterprise delivery finishes FIRST (sets enterpriseSent=true on live record).
   releaseEnterprise();
@@ -1763,6 +1801,10 @@ test("user Zentri report choice made during slow enterprise delivery is preserve
     witnesses: [fx.witness1, fx.witness2],
   });
 
+  let markEnterpriseStarted!: () => void;
+  const enterpriseStarted = new Promise<void>((r) => {
+    markEnterpriseStarted = r;
+  });
   let releaseEnterprise!: () => void;
   const enterpriseGate = new Promise<void>((r) => {
     releaseEnterprise = r;
@@ -1791,6 +1833,7 @@ test("user Zentri report choice made during slow enterprise delivery is preserve
     browserInfo: { name: "chrome", majorVersion: "141" },
     fetchFn: async (url) => {
       if (url === "https://secops.corp.example/mismatch") {
+        markEnterpriseStarted();
         await enterpriseGate;
         return new Response("", { status: 202 });
       }
@@ -1813,7 +1856,7 @@ test("user Zentri report choice made during slow enterprise delivery is preserve
       tab: { id: 1, url: "https://drive.zentri.me/" },
     },
   );
-  await new Promise((r) => setTimeout(r, 20));
+  await enterpriseStarted;
   assert.ok(notifiedRecordId);
 
   // User declines Zentri report WHILE enterprise delivery is still pending!
@@ -2068,7 +2111,9 @@ test("serialized DNR sync publishes metadata strictly from the installed snapsho
     },
     true,
   );
-  await new Promise((r) => setTimeout(r, 20));
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise<void>((r) => setImmediate(r));
+  }
 
   // Release the held updateDynamicRules -> pass 1 publishes [42, 40], then serialized pass 2 installs [45] / LOCKDOWN!
   releaseHeldDnrUpdate();
@@ -2114,9 +2159,17 @@ test("declining a report during pending enterprise delivery cancels automatic Ze
   });
   const reportKp = await deriveX25519KeyPair(new Uint8Array(32).fill(0x88));
 
+  let markEnterprise1Started!: () => void;
+  const enterprise1Started = new Promise<void>((r) => {
+    markEnterprise1Started = r;
+  });
   let releaseEnterprise1!: () => void;
   const enterpriseGate1 = new Promise<void>((r) => {
     releaseEnterprise1 = r;
+  });
+  let markZentri2Started!: () => void;
+  const zentri2Started = new Promise<void>((r) => {
+    markZentri2Started = r;
   });
   let releaseZentri2!: () => void;
   const zentriGate2 = new Promise<void>((r) => {
@@ -2156,12 +2209,14 @@ test("declining a report during pending enterprise delivery cancels automatic Ze
       if (url === "https://secops.corp.example/mismatch") {
         enterpriseCalls += 1;
         if (enterpriseCalls === 1) {
+          markEnterprise1Started();
           await enterpriseGate1;
         }
         return new Response("", { status: 202 });
       }
       if (url === "https://reports.zentri.me/v1/report") {
         zentriRequests += 1;
+        markZentri2Started();
         await zentriGate2;
         return new Response("", { status: 202 });
       }
@@ -2191,7 +2246,7 @@ test("declining a report during pending enterprise delivery cancels automatic Ze
       tab: { id: 1, url: "https://drive.zentri.me/" },
     },
   );
-  await new Promise((r) => setTimeout(r, 20));
+  await enterprise1Started;
   const id1 = lastNotifiedId;
   assert.ok(id1);
 
@@ -2231,7 +2286,7 @@ test("declining a report during pending enterprise delivery cancels automatic Ze
       tab: { id: 1, url: "https://drive.zentri.me/" },
     },
   );
-  await new Promise((r) => setTimeout(r, 20));
+  await zentri2Started;
   const id2 = lastNotifiedId;
   assert.ok(id2 && id2 !== id1);
   assert.equal(zentriRequests, 1);
@@ -2352,6 +2407,10 @@ test("concurrent Zentri report sends serialize rate-limit checks and history upd
   const reportKp = await deriveX25519KeyPair(new Uint8Array(32).fill(0x99));
 
   let zentriRequests = 0;
+  let markFirstSendStarted!: () => void;
+  const firstSendStarted = new Promise<void>((r) => {
+    markFirstSendStarted = r;
+  });
   let releaseFirstSend!: () => void;
   const firstSendGate = new Promise<void>((r) => {
     releaseFirstSend = r;
@@ -2371,6 +2430,7 @@ test("concurrent Zentri report sends serialize rate-limit checks and history upd
       if (url === "https://reports.zentri.me/v1/report") {
         zentriRequests += 1;
         if (zentriRequests === 1) {
+          markFirstSendStarted();
           await firstSendGate;
         }
         return new Response("", { status: 202 });
@@ -2411,7 +2471,7 @@ test("concurrent Zentri report sends serialize rate-limit checks and history upd
       tab: { id: 2, url: "https://drive.zentri.me/" },
     },
   );
-  await new Promise((r) => setTimeout(r, 20));
+  await firstSendStarted;
   releaseFirstSend();
   await Promise.all([p1, p2]);
 
@@ -2975,6 +3035,10 @@ test("get-mismatch reports zentriPending=true after enterprise delivery finishes
     },
   };
 
+  let markZentriStarted!: () => void;
+  const zentriStarted = new Promise<void>((r) => {
+    markZentriStarted = r;
+  });
   const controller = new KyVerifyController(apiWithNotif, {
     trustAnchors: fx.trustAnchors1of1,
     reportPins: {
@@ -2989,6 +3053,7 @@ test("get-mismatch reports zentriPending=true after enterprise delivery finishes
         return new Response("", { status: 202 });
       }
       if (url === "https://reports.zentri.me/v1/report") {
+        markZentriStarted();
         await zentriGate;
         return new Response("", { status: 202 });
       }
@@ -3015,7 +3080,7 @@ test("get-mismatch reports zentriPending=true after enterprise delivery finishes
       tab: { id: 1, url: "https://drive.zentri.me/" },
     },
   );
-  await new Promise((r) => setTimeout(r, 30));
+  await zentriStarted;
   assert.ok(notifiedId);
 
   // Enterprise delivery has already finished, while Zentri send is still awaiting zentriGate!
@@ -4028,7 +4093,9 @@ test("serialized mismatch persistence preserves all records even when an earlier
       tab: { id: 100, url: "https://drive.zentri.me/" },
     },
   );
-  await new Promise((r) => setTimeout(r, 20));
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise<void>((r) => setImmediate(r));
+  }
 
   releaseFirstWrite();
   await Promise.all([pA, pB]);
