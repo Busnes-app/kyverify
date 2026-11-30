@@ -2,24 +2,34 @@
 
 Shipped as **Zentri Verify**. KyVerify is the repo and technical name.
 
-KyVerify is a browser extension for Chrome, Firefox and Edge. It verifies any Ky install, the
-hosted Zentri service and self-hosted installs alike. It does three things:
+KyVerify is a browser extension for Chrome, desktop Firefox, and Edge. It verifies any Ky install, the hosted Zentri service and self-hosted installs alike. It does three things:
 
-- It checks that the page code served by the KyDrive, KyPost, KyMessages and KyNotes web
-  apps matches a signed, publicly logged release.
-- It carries the end-to-end encryption those web apps use, and keeps the keys away from
-  server pages.
-- On Enterprise installs, it makes and uses the Key Steward key, and signs the
-  "require KyVerify" policy.
+- It checks that the page code served by the KyDrive, KyPost, KyMessages, and KyNotes web apps matches a signed, publicly logged release (Phase 1, implemented here).
+- It carries the end-to-end encryption those web apps use, and keeps keys away from server pages (later phase).
+- On Enterprise installs, it makes and uses the Key Steward key, and signs the "require KyVerify" policy (later phase).
 
-On Chrome and Edge, KyVerify checks scripts, but not HTML and CSS. Firefox lets it check all
-three.
+On Chrome and Edge, Zentri Verify checks scripts, but not HTML and CSS. Desktop Firefox checks HTML, CSS, scripts, fonts, and wasm. Firefox for Android is not supported.
 
-KyVerify is meant to be small and auditable. It changes rarely, and every update is reviewed.
-It holds no password-manager code. That is a separate extension, the KyVault extension.
+## Development and verification
 
-Nothing is built yet. The design, approved by the owner on 29 Nov 2026, is in
-[`docs/specs/2026-11-29-kyverify-design.md`](docs/specs/2026-11-29-kyverify-design.md).
+Requires Node `24.22.3` (see `package.json`).
+
+```bash
+npm ci --ignore-scripts
+npm run lint
+npm run typecheck
+npm run build
+npm test
+npm run verify:reproducible
+```
+
+## Documentation
+
+- Design spec (approved 29 Nov 2026): [`docs/specs/2026-11-29-kyverify-design.md`](docs/specs/2026-11-29-kyverify-design.md)
+- Web app notice and detection contract: [`docs/notice-contract.md`](docs/notice-contract.md)
+- Enterprise managed configuration: [`docs/managed-policy.md`](docs/managed-policy.md)
+- Browser permissions justification: [`docs/permissions.md`](docs/permissions.md)
+- Reproducible builds and store comparison: [`docs/reproducible-builds.md`](docs/reproducible-builds.md)
 
 ## License
 
