@@ -195,8 +195,36 @@ export function installFirefoxVerifiers(params: {
       const chunks: Uint8Array[] = [];
       let totalLength = 0;
       let overflow = false;
+      let bypassedUnenrolled = false;
+      let stopped = false;
+
+      if (!readyAtStart) {
+        // As soon as enrollment resolves, immediately release non-enrolled
+        // streams via filter.disconnect() so large responses are never truncated.
+        void params.waitForEnrollment().then(
+          () => {
+            if (stopped) {
+              return;
+            }
+            if (params.getEnrolledOrigin(origin) === undefined) {
+              bypassedUnenrolled = true;
+              for (const c of chunks) {
+                filter.write(c);
+              }
+              chunks.length = 0;
+              filter.disconnect();
+            }
+          },
+          () => {
+            // Initialization error is handled fail-closed in filter.onstop.
+          },
+        );
+      }
 
       filter.ondata = (event) => {
+        if (bypassedUnenrolled) {
+          return;
+        }
         const chunk = new Uint8Array(event.data);
         totalLength += chunk.byteLength;
         if (totalLength > MAX_FILTERED_RESPONSE_BYTES) {
@@ -207,6 +235,10 @@ export function installFirefoxVerifiers(params: {
       };
 
       filter.onstop = () => {
+        stopped = true;
+        if (bypassedUnenrolled) {
+          return;
+        }
         void (async () => {
           let enrollmentLoadFailed = false;
           if (!params.isEnrollmentReady()) {
@@ -226,10 +258,15 @@ export function installFirefoxVerifiers(params: {
 
           // If enrollment is now ready and this origin is NOT enrolled, pass bytes through untouched.
           if (params.getEnrolledOrigin(origin) === undefined) {
-            for (const c of chunks) {
-              filter.write(c);
+            if (!overflow) {
+              for (const c of chunks) {
+                filter.write(c);
+              }
+              filter.close();
+            } else {
+              // Avoid writing a silently truncated body if overflow happened before init settled.
+              filter.disconnect();
             }
-            filter.close();
             return;
           }
 

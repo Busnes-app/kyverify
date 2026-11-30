@@ -48,7 +48,7 @@ function createFakeExtensionApi(options: {
   let registeredScripts: Array<{ readonly id: string; readonly matches: readonly string[] }> = [];
   const filtersByReqId = new Map<
     string,
-    { readonly chunks: Uint8Array[]; closed: boolean; filter: StreamFilter }
+    { readonly chunks: Uint8Array[]; closed: boolean; disconnected: boolean; filter: StreamFilter }
   >();
 
   const api: WebExtensionApi = {
@@ -160,6 +160,7 @@ function createFakeExtensionApi(options: {
               const record = {
                 chunks: [] as Uint8Array[],
                 closed: false,
+                disconnected: false,
                 filter: null as unknown as StreamFilter,
               };
               const filter: StreamFilter = {
@@ -175,7 +176,9 @@ function createFakeExtensionApi(options: {
                 close: () => {
                   record.closed = true;
                 },
-                disconnect: () => {},
+                disconnect: () => {
+                  record.disconnected = true;
+                },
               };
               record.filter = filter;
               filtersByReqId.set(requestId, record);
@@ -775,7 +778,7 @@ test("Firefox defers interception until enrollment loads and blocks tampered HTM
   assert.equal(written.includes("evilStartup"), false);
 
   // Unrelated origin passed through untouched after enrollment resolved.
-  assert.equal(otherRec.closed, true);
+  assert.equal(otherRec.closed || otherRec.disconnected, true);
   assert.equal(bytesToUtf8(otherRec.chunks[0] ?? new Uint8Array(0)), "<html>hello unrelated</html>");
 });
 
@@ -1465,4 +1468,132 @@ test("Firefox blocks obsolete response if rollback floor advances during async S
   } finally {
     globalThis.crypto.subtle.digest = origDigest;
   }
+});
+
+test("Firefox disconnects non-enrolled startup stream as soon as enrollment resolves to avoid truncation", async () => {
+  const fx = await makeTestTrustFixture();
+  let releaseStorage!: () => void;
+  const storageGate = new Promise<void>((r) => {
+    releaseStorage = r;
+  });
+
+  const fake = createFakeExtensionApi({ firefox: true });
+  const origLocalGet = fake.api.storage.local.get;
+  fake.api.storage.local.get = async (keys) => {
+    await storageGate;
+    return origLocalGet(keys);
+  };
+
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "firefox", majorVersion: "151" },
+    fetchFn: async () => new Response("", { status: 404 }),
+  });
+  controller.registerListeners();
+  const initPromise = controller.init();
+
+  // Streaming download from a non-enrolled origin starts before init finishes (not yet stopped).
+  fake.triggerBeforeRequest({
+    requestId: "req-stream-unenrolled",
+    url: "https://cdn.unrelated.example/app.js",
+    tabId: 20,
+    frameId: 0,
+    type: "script",
+  });
+  const rec = fake.getFilterRecord("req-stream-unenrolled");
+  assert.ok(rec);
+  rec.filter.ondata?.({ data: toBufferSource(utf8ToBytes("chunk-1;")) });
+
+  // Enrollment resolves while stream is still open -> filter flushes chunk-1 and disconnects!
+  releaseStorage();
+  await initPromise;
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(rec.disconnected, true);
+  assert.equal(bytesToUtf8(rec.chunks[0] ?? new Uint8Array(0)), "chunk-1;");
+});
+
+test("user Zentri report choice made during slow enterprise delivery is preserved when delivery completes", async () => {
+  const fx = await makeTestTrustFixture();
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let releaseEnterprise!: () => void;
+  const enterpriseGate = new Promise<void>((r) => {
+    releaseEnterprise = r;
+  });
+  let notifiedRecordId: string | null = null;
+
+  const fake = createFakeExtensionApi({
+    firefox: false,
+    managedData: {
+      report_endpoint: "https://secops.corp.example/mismatch",
+    },
+  });
+  const apiWithNotif: WebExtensionApi = {
+    ...fake.api,
+    notifications: {
+      create: async (notificationId) => {
+        notifiedRecordId = notificationId.replace(/^kyverify-mismatch:/, "");
+        return notificationId;
+      },
+      onClicked: { addListener: () => {} },
+    },
+  };
+
+  const controller = new KyVerifyController(apiWithNotif, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url === "https://secops.corp.example/mismatch") {
+        await enterpriseGate;
+        return new Response("", { status: 202 });
+      }
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  await controller.init();
+
+  const mismatchPromise = controller.handleMessage(
+    { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/x.js" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-choice",
+      tab: { id: 1, url: "https://drive.zentri.me/" },
+    },
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(notifiedRecordId);
+
+  // User declines Zentri report WHILE enterprise delivery is still pending!
+  await controller.handleMessage(
+    {
+      type: "kyverify:ui:respond-zentri-report",
+      id: notifiedRecordId,
+      action: "decline",
+      remember: false,
+    },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
+  );
+
+  // Now enterprise delivery finishes -> MUST keep zentriStatus="declined" AND set enterpriseSent=true!
+  releaseEnterprise();
+  await mismatchPromise;
+
+  const after = (await controller.handleMessage(
+    { type: "kyverify:ui:get-mismatch", id: notifiedRecordId },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
+  )) as { readonly record: LocalMismatchRecord | null };
+  assert.equal(after.record?.enterpriseSent, true);
+  assert.equal(after.record?.zentriStatus, "declined");
 });

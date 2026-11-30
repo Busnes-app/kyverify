@@ -510,7 +510,7 @@ export class KyVerifyController {
     });
 
     // 2. Opt-in Zentri automatic send ONLY if eligible and user chose "always".
-    let zentriStatus: LocalMismatchRecord["zentriStatus"] = initialZentriStatus;
+    let autoZentriStatus: LocalMismatchRecord["zentriStatus"] | null = null;
     if (eligibility.eligible && this.zentriPreference === "always") {
       const outcome = await sendOptInZentriReport({
         record: initialRecord,
@@ -528,24 +528,31 @@ export class KyVerifyController {
       if (outcome.status === "sent") {
         this.zentriRateHistory = [...outcome.updatedHistory];
         await saveZentriRateHistory(this.api, this.zentriRateHistory);
-        zentriStatus = "sent";
+        autoZentriStatus = "sent";
       } else if (outcome.status === "rate-limited") {
         this.zentriRateHistory = [...outcome.updatedHistory];
         await saveZentriRateHistory(this.api, this.zentriRateHistory);
-        zentriStatus = "rate-limited";
+        autoZentriStatus = "rate-limited";
       } else if (outcome.status === "failed") {
-        zentriStatus = "failed";
+        autoZentriStatus = "failed";
       } else {
-        zentriStatus = "not-offered";
+        autoZentriStatus = "not-offered";
       }
     }
 
-    const finalRecord: LocalMismatchRecord = {
-      ...initialRecord,
-      enterpriseSent,
-      zentriStatus,
-    };
+    // Merge delivery outcomes into the LIVE record so any user send/decline
+    // choice recorded while Enterprise delivery was in flight is preserved.
     const currentIdx = this.mismatchRecords.findIndex((r) => r.id === recordId);
+    const liveRecord = currentIdx >= 0 ? this.mismatchRecords[currentIdx] : undefined;
+    const baseForMerge = liveRecord ?? initialRecord;
+    const finalRecord: LocalMismatchRecord = {
+      ...baseForMerge,
+      enterpriseSent: baseForMerge.enterpriseSent || enterpriseSent,
+      zentriStatus:
+        autoZentriStatus !== null && baseForMerge.zentriStatus === initialZentriStatus
+          ? autoZentriStatus
+          : baseForMerge.zentriStatus,
+    };
     if (currentIdx >= 0) {
       this.mismatchRecords[currentIdx] = finalRecord;
       await saveMismatchRecords(this.api, this.mismatchRecords);
