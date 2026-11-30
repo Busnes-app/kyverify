@@ -1,0 +1,33 @@
+{
+  "name": "kyverify",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Zentri Verify (KyVerify) — browser extension verifying Ky web app releases against signed, Sigsum-logged manifests",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": "24.22.3"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src tests scripts",
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/run-tests.mjs",
+    "test:browser": "node tests/browser/chrome-extension.test.mjs",
+    "verify:reproducible": "node scripts/verify-reproducible.mjs",
+    "verify:store-compare": "node scripts/compare-store-package.mjs"
+  },
+  "dependencies": {
+    "@noble/curves": "2.4.0",
+    "@noble/post-quantum": "0.7.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "24.19.4",
+    "esbuild": "0.28.2",
+    "eslint": "10.16.0",
+    "playwright-core": "1.65.1",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.74.0"
+  }
+}
