@@ -27,48 +27,53 @@ export async function updateTabBadge(
     return;
   }
 
-  if (verdict === null || verdict.kind === "unknown") {
-    await api.action.setIcon({ tabId, path: iconPaths("grey") });
-    await api.action.setBadgeText({ tabId, text: "" });
-    await api.action.setTitle({ tabId, title: `${DISPLAY_NAME}: Not enrolled` });
-    return;
-  }
+  try {
+    if (verdict === null || verdict.kind === "unknown") {
+      await api.action.setIcon({ tabId, path: iconPaths("grey") });
+      await api.action.setBadgeText({ tabId, text: "" });
+      await api.action.setTitle({ tabId, title: `${DISPLAY_NAME}: Not enrolled` });
+      return;
+    }
 
-  switch (verdict.kind) {
-    case "verified": {
-      await api.action.setIcon({ tabId, path: iconPaths("green") });
-      await api.action.setBadgeText({ tabId, text: "OK" });
-      await api.action.setBadgeBackgroundColor({ tabId, color: "#1B7A43" });
-      await api.action.setTitle({
-        tabId,
-        title: `${DISPLAY_NAME}: Verified (${verdict.app} ${verdict.version})`,
-      });
-      return;
+    switch (verdict.kind) {
+      case "verified": {
+        await api.action.setIcon({ tabId, path: iconPaths("green") });
+        await api.action.setBadgeText({ tabId, text: "OK" });
+        await api.action.setBadgeBackgroundColor({ tabId, color: "#1B7A43" });
+        await api.action.setTitle({
+          tabId,
+          title: `${DISPLAY_NAME}: Verified (${verdict.app} ${verdict.version})`,
+        });
+        return;
+      }
+      case "outdated-release": {
+        await api.action.setIcon({ tabId, path: iconPaths("amber") });
+        await api.action.setBadgeText({ tabId, text: "OLD" });
+        await api.action.setBadgeBackgroundColor({ tabId, color: "#B85C00" });
+        await api.action.setTitle({
+          tabId,
+          title: `${DISPLAY_NAME}: Release below minimum sequence (${verdict.sequence} < ${verdict.effectiveFloor})`,
+        });
+        return;
+      }
+      case "mismatch": {
+        await api.action.setIcon({ tabId, path: iconPaths("red") });
+        await api.action.setBadgeText({ tabId, text: "!" });
+        await api.action.setBadgeBackgroundColor({ tabId, color: "#C62828" });
+        await api.action.setTitle({
+          tabId,
+          title: `${DISPLAY_NAME}: Verification failed (${verdict.mismatchKind})`,
+        });
+        return;
+      }
+      default: {
+        const _exhaustive: never = verdict;
+        return _exhaustive;
+      }
     }
-    case "outdated-release": {
-      await api.action.setIcon({ tabId, path: iconPaths("amber") });
-      await api.action.setBadgeText({ tabId, text: "OLD" });
-      await api.action.setBadgeBackgroundColor({ tabId, color: "#B85C00" });
-      await api.action.setTitle({
-        tabId,
-        title: `${DISPLAY_NAME}: Release below minimum sequence (${verdict.sequence} < ${verdict.effectiveFloor})`,
-      });
-      return;
-    }
-    case "mismatch": {
-      await api.action.setIcon({ tabId, path: iconPaths("red") });
-      await api.action.setBadgeText({ tabId, text: "!" });
-      await api.action.setBadgeBackgroundColor({ tabId, color: "#C62828" });
-      await api.action.setTitle({
-        tabId,
-        title: `${DISPLAY_NAME}: Verification failed (${verdict.mismatchKind})`,
-      });
-      return;
-    }
-    default: {
-      const _exhaustive: never = verdict;
-      return _exhaustive;
-    }
+  } catch {
+    // Tabs may close while async verification or floor propagation is in flight;
+    // badge update failures must never interrupt enforcement updates.
   }
 }
 

@@ -415,6 +415,7 @@ export class KyVerifyController {
       const kept = existing.filter((v) => v.manifest.sequence >= newFloor);
       if (kept.length !== existing.length) {
         anyOriginChanged = true;
+        this.dnrSyncNeedsRetry = true;
         originsToClear.push(enrolled.origin);
         this.verifiedByOrigin.set(enrolled.origin, kept);
         if (kept.length === 0) {
@@ -534,6 +535,11 @@ export class KyVerifyController {
     const retiredDuringFetch = result.accepted.filter((v) => v.manifest.sequence < nextFloor);
 
     this.verifiedByOrigin.set(enrolled.origin, keptAccepted);
+    if (prevSeqs !== keptAccepted.map((v) => v.manifest.sequence).join(",")) {
+      // Mark enforcement synchronization pending as soon as accepted releases
+      // mutate in memory, before floor propagation, cache clearing, or storage writes.
+      this.dnrSyncNeedsRetry = true;
+    }
 
     // Merge cached envelopes conservatively: union existing + new, strictly >= nextFloor.
     const mergedEnvelopes = new Map<number, SignedReleaseEnvelope>();
@@ -1888,7 +1894,11 @@ export class KyVerifyController {
           channel: channelRaw,
           source: "user",
         };
-        await this.withUserOriginsLock(async () => {
+        const enrolledOk = await this.withUserOriginsLock(async () => {
+          const current = this.enrolledOrigins.get(normalized);
+          if (current !== undefined && current.source !== "user") {
+            return false;
+          }
           const nextUserOrigins = [
             ...this.userOrigins.filter((o) => o.origin !== normalized),
             entry,
@@ -1903,7 +1913,11 @@ export class KyVerifyController {
           this.summaryByOrigin.delete(normalized);
           this.lastRefreshByOrigin.delete(normalized);
           this.inFlightRefreshByOrigin.delete(normalized);
+          return true;
         });
+        if (!enrolledOk) {
+          return { ok: false, error: "origin-controlled-by-builtin-or-policy" };
+        }
         await this.invalidateUnmatchedEnrollmentVerdicts();
 
         // Spec §3: clear service workers and HTTP cache on enrolment, install
@@ -1928,7 +1942,11 @@ export class KyVerifyController {
         if (normalized === null) {
           return { ok: false, error: "invalid-origin" };
         }
-        await this.withUserOriginsLock(async () => {
+        const removedOk = await this.withUserOriginsLock(async () => {
+          const current = this.enrolledOrigins.get(normalized);
+          if (current !== undefined && current.source !== "user") {
+            return false;
+          }
           const nextUserOrigins = this.userOrigins.filter((o) => o.origin !== normalized);
           await saveUserOrigins(this.api, nextUserOrigins);
           this.userOrigins = nextUserOrigins;
@@ -1940,7 +1958,11 @@ export class KyVerifyController {
           this.summaryByOrigin.delete(normalized);
           this.lastRefreshByOrigin.delete(normalized);
           this.inFlightRefreshByOrigin.delete(normalized);
+          return true;
         });
+        if (!removedOk) {
+          return { ok: false, error: "origin-controlled-by-builtin-or-policy" };
+        }
         await this.invalidateUnmatchedEnrollmentVerdicts();
         await syncEnrolledContentScripts(this.api, this.enrolledOrigins);
         await this.syncEnforcementRules();

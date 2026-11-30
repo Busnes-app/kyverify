@@ -4440,3 +4440,181 @@ test("failed user origin enrollment and removal do not mutate in-memory state or
   assert.equal(originsAfterRemoveFail.includes("https://drive.ok-enrol.example"), true);
   assert.equal(originsAfterRemoveFail.includes("https://drive.third-enrol.example"), true);
 });
+
+test("rejected badge update during floor advancement never blocks DNR synchronization from excluding retired releases", async () => {
+  const fx = await makeTestTrustFixture();
+  const env40 = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      version: "2026.12.0",
+      sequence: 40,
+      min_sequence: 35,
+      scriptBytes: utf8ToBytes("console.log('badge-rel-40');"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const env45 = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      version: "2026.12.5",
+      sequence: 45,
+      min_sequence: 43,
+      scriptBytes: utf8ToBytes("console.log('badge-rel-45');"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let hostedServesNew = false;
+  let rejectTab1Badge = false;
+  const fake = createFakeExtensionApi({
+    firefox: false,
+    managedData: {
+      origins: [{ origin: "https://drive.corp.example", app: "kydrive-web", channel: "stable" }],
+    },
+  });
+  const origSetIcon = fake.api.action.setIcon;
+  fake.api.action.setIcon = async (details) => {
+    if (rejectTab1Badge && details.tabId === 1) {
+      throw new Error("No tab with id: 1");
+    }
+    return origSetIcon(details);
+  };
+
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url.startsWith("https://drive.corp.example/")) {
+        return new Response(JSON.stringify(env40), { status: 200 });
+      }
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(hostedServesNew ? env45 : env40), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  // Open verified documents on both tabs (tab 1 will reject badge updates like a closed tab).
+  await navigateChrome(fake, controller, {
+    tabId: 1,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+    documentId: "doc-closed-tab-1",
+  });
+  await navigateChrome(fake, controller, {
+    tabId: 2,
+    frameId: 0,
+    url: "https://drive.corp.example/",
+    documentId: "doc-open-tab-2",
+  });
+  assert.equal(fake.badgeByTab.get(2), "OK");
+
+  // Advance rollback floor to 43 while tab 1's badge update rejects.
+  rejectTab1Badge = true;
+  hostedServesNew = true;
+  const hosted = {
+    origin: "https://drive.zentri.me",
+    app: "kydrive-web" as const,
+    channel: "stable" as const,
+    source: "builtin" as const,
+  };
+  await controller.maybeRefreshOrigin(hosted, true);
+  // Repeat with identical releases to ensure idempotent convergence.
+  await controller.maybeRefreshOrigin(hosted, true);
+
+  // Retired release #40 must be excluded from DNR on BOTH origins, and tab 2 must still update to OLD.
+  const hash40 = Object.values(env40.manifest.files).find((h) => env40.manifest.csp.includes(h));
+  const hash45 = Object.values(env45.manifest.files).find((h) => env45.manifest.csp.includes(h));
+  assert.ok(hash40 && hash45);
+
+  const corpRule = fake.dnrRules.find(
+    (r) => r.condition.urlFilter === "|https://drive.corp.example/",
+  );
+  const corpCsp = corpRule?.action.responseHeaders.find(
+    (h) => h.header === "Content-Security-Policy",
+  )?.value;
+  assert.equal(corpCsp, LOCKDOWN_CSP, "retired sibling origin must lock down in DNR");
+
+  const hostedRule = fake.dnrRules.find(
+    (r) => r.condition.urlFilter === "|https://drive.zentri.me/",
+  );
+  const hostedCsp = hostedRule?.action.responseHeaders.find(
+    (h) => h.header === "Content-Security-Policy",
+  )?.value;
+  assert.ok(hostedCsp && hostedCsp.includes(hash45) && !hostedCsp.includes(hash40));
+  assert.equal(fake.badgeByTab.get(2), "OLD");
+});
+
+test("remove-origin rejects built-in and managed origins without clearing verified releases or installing LOCKDOWN_CSP", async () => {
+  const fx = await makeTestTrustFixture();
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  const fake = createFakeExtensionApi({
+    firefox: false,
+    managedData: {
+      origins: [{ origin: "https://drive.managed.example", app: "kydrive-web", channel: "stable" }],
+    },
+  });
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web") || url.startsWith("https://drive.managed.example/")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  const removeBuiltin = (await controller.handleMessage(
+    { type: "kyverify:ui:remove-origin", origin: "https://drive.zentri.me" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  )) as { readonly ok: boolean; readonly error?: string };
+  assert.equal(removeBuiltin.ok, false);
+  assert.equal(removeBuiltin.error, "origin-controlled-by-builtin-or-policy");
+
+  const removeManaged = (await controller.handleMessage(
+    { type: "kyverify:ui:remove-origin", origin: "https://drive.managed.example" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  )) as { readonly ok: boolean; readonly error?: string };
+  assert.equal(removeManaged.ok, false);
+  assert.equal(removeManaged.error, "origin-controlled-by-builtin-or-policy");
+
+  for (const origin of ["https://drive.zentri.me", "https://drive.managed.example"]) {
+    const rule = fake.dnrRules.find((r) => r.condition.urlFilter === `|${origin}/`);
+    const csp = rule?.action.responseHeaders.find(
+      (h) => h.header === "Content-Security-Policy",
+    )?.value;
+    assert.ok(csp && csp !== LOCKDOWN_CSP, `${origin} must retain verified DNR CSP`);
+  }
+
+  await navigateChrome(fake, controller, {
+    tabId: 104,
+    frameId: 0,
+    url: "https://drive.managed.example/",
+    documentId: "doc-managed-still-ok",
+  });
+  const hello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.managed.example",
+      url: "https://drive.managed.example/",
+      frameId: 0,
+      documentId: "doc-managed-still-ok",
+      tab: { id: 104, url: "https://drive.managed.example/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(hello.verified, true);
+});
