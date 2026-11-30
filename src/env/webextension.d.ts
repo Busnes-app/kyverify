@@ -201,7 +201,12 @@ export interface WebExtensionApi {
   readonly webRequest?: {
     readonly onBeforeRequest: {
       addListener(
-        cb: (details: WebRequestDetails) => void | { readonly cancel?: boolean },
+        cb: (
+          details: WebRequestDetails,
+        ) =>
+          | void
+          | { readonly cancel?: boolean }
+          | Promise<void | { readonly cancel?: boolean }>,
         filter: { readonly urls: readonly string[]; readonly types?: readonly string[] },
         extraInfoSpec?: readonly string[],
       ): void;

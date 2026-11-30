@@ -36,7 +36,11 @@ function createFakeExtensionApi(options: {
   const dnrRules: DnrRule[] = [];
   const badgeByTab = new Map<number, string>();
   let dnrUpdates = 0;
-  let beforeReqListener: ((details: WebRequestDetails) => void) | null = null;
+  let beforeReqListener:
+    | ((
+        details: WebRequestDetails,
+      ) => void | { readonly cancel?: boolean } | Promise<void | { readonly cancel?: boolean }>)
+    | null = null;
   let headersReceivedListener:
     | ((
         details: WebRequestDetails,
@@ -146,7 +150,7 @@ function createFakeExtensionApi(options: {
     webRequest: {
       onBeforeRequest: {
         addListener: (cb) => {
-          beforeReqListener = cb as (details: WebRequestDetails) => void;
+          beforeReqListener = cb;
         },
       },
       onHeadersReceived: {
@@ -720,7 +724,7 @@ test("Firefox defers interception until enrollment loads and blocks tampered HTM
   controller.registerListeners();
   const initPromise = controller.init();
 
-  // BEFORE storage resolves, a request arrives for managed origin https://drive.corp.example!
+  // BEFORE storage resolves, requests arrive for a managed origin AND an unrelated origin!
   const headerPromise = fake.triggerHeadersReceived({
     requestId: "req-early-ff",
     url: "https://drive.corp.example/",
@@ -729,39 +733,42 @@ test("Firefox defers interception until enrollment loads and blocks tampered HTM
     type: "main_frame",
     responseHeaders: [{ name: "Content-Security-Policy", value: "default-src * 'unsafe-inline'" }],
   });
-  fake.triggerBeforeRequest({
+  const enrolledBeforeReq = fake.triggerBeforeRequest({
     requestId: "req-early-ff",
     url: "https://drive.corp.example/",
     tabId: 12,
     frameId: 0,
     type: "main_frame",
   });
-  const filterRec = fake.getFilterRecord("req-early-ff");
-  assert.ok(filterRec, "filterResponseData must attach synchronously while enrollment loads");
-  const hostileHtml = utf8ToBytes("<html><script>evilStartup()</script></html>");
-  filterRec.filter.ondata?.({ data: toBufferSource(hostileHtml) });
-  filterRec.filter.onstop?.();
-
-  // Also test an unrelated non-enrolled origin arriving during startup: must pass through after init!
-  fake.triggerBeforeRequest({
+  const otherBeforeReq = fake.triggerBeforeRequest({
     requestId: "req-other-ff",
     url: "https://unrelated.example/",
     tabId: 13,
     frameId: 0,
     type: "main_frame",
   });
-  const otherRec = fake.getFilterRecord("req-other-ff");
-  assert.ok(otherRec);
-  const otherHtml = utf8ToBytes("<html>hello unrelated</html>");
-  otherRec.filter.ondata?.({ data: toBufferSource(otherHtml) });
-  otherRec.filter.onstop?.();
 
-  // Neither filter should have closed yet while storage is blocked!
+  // Neither request proceeds or attaches a StreamFilter while local enrollment is loading.
   await new Promise((r) => setTimeout(r, 20));
-  assert.equal(filterRec.closed, false);
+  assert.equal(fake.getFilterRecord("req-early-ff"), undefined);
+  assert.equal(fake.getFilterRecord("req-other-ff"), undefined);
 
-  // Release storage so initialization finishes.
+  // Release local storage: enrolled request attaches StreamFilter, unrelated request bypasses completely!
   releaseStorage();
+  await Promise.all([enrolledBeforeReq, otherBeforeReq]);
+
+  const filterRec = fake.getFilterRecord("req-early-ff");
+  assert.ok(filterRec, "enrolled origin must attach filterResponseData before request starts");
+  assert.equal(
+    fake.getFilterRecord("req-other-ff"),
+    undefined,
+    "non-enrolled origin must NEVER attach a StreamFilter",
+  );
+
+  const hostileHtml = utf8ToBytes("<html><script>evilStartup()</script></html>");
+  filterRec.filter.ondata?.({ data: toBufferSource(hostileHtml) });
+  filterRec.filter.onstop?.();
+
   await initPromise;
   const resolvedHeaders = await headerPromise;
   await new Promise((r) => setTimeout(r, 30));
@@ -776,10 +783,6 @@ test("Firefox defers interception until enrollment loads and blocks tampered HTM
   const written = bytesToUtf8(filterRec.chunks[0] ?? new Uint8Array(0));
   assert.ok(written.includes("Blocked by Zentri Verify"));
   assert.equal(written.includes("evilStartup"), false);
-
-  // Unrelated origin passed through untouched after enrollment resolved.
-  assert.equal(otherRec.closed || otherRec.disconnected, true);
-  assert.equal(bytesToUtf8(otherRec.chunks[0] ?? new Uint8Array(0)), "<html>hello unrelated</html>");
 });
 
 test("mismatch recorded while manifest refresh is in flight is preserved and never overwritten to verified", async () => {
@@ -1470,11 +1473,15 @@ test("Firefox blocks obsolete response if rollback floor advances during async S
   }
 });
 
-test("Firefox disconnects non-enrolled startup stream as soon as enrollment resolves to avoid truncation", async () => {
+test("Firefox never attaches StreamFilter to non-enrolled startup requests and does not wait on manifest fetches", async () => {
   const fx = await makeTestTrustFixture();
   let releaseStorage!: () => void;
   const storageGate = new Promise<void>((r) => {
     releaseStorage = r;
+  });
+  let releaseNetwork!: () => void;
+  const networkGate = new Promise<void>((r) => {
+    releaseNetwork = r;
   });
 
   const fake = createFakeExtensionApi({ firefox: true });
@@ -1487,30 +1494,139 @@ test("Firefox disconnects non-enrolled startup stream as soon as enrollment reso
   const controller = new KyVerifyController(fake.api, {
     trustAnchors: fx.trustAnchors1of1,
     browserInfo: { name: "firefox", majorVersion: "151" },
-    fetchFn: async () => new Response("", { status: 404 }),
+    fetchFn: async () => {
+      await networkGate;
+      return new Response("", { status: 404 });
+    },
   });
   controller.registerListeners();
   const initPromise = controller.init();
 
-  // Streaming download from a non-enrolled origin starts before init finishes (not yet stopped).
-  fake.triggerBeforeRequest({
+  // Request to a non-enrolled CDN arrives during startup while BOTH storage and network are blocked.
+  const reqPromise = fake.triggerBeforeRequest({
     requestId: "req-stream-unenrolled",
-    url: "https://cdn.unrelated.example/app.js",
+    url: "https://cdn.unrelated.example/huge-bundle.js",
     tabId: 20,
     frameId: 0,
     type: "script",
   });
-  const rec = fake.getFilterRecord("req-stream-unenrolled");
-  assert.ok(rec);
-  rec.filter.ondata?.({ data: toBufferSource(utf8ToBytes("chunk-1;")) });
 
-  // Enrollment resolves while stream is still open -> filter flushes chunk-1 and disconnects!
+  // Release ONLY local storage (manifest network fetches are still blocked!).
   releaseStorage();
+  const reqDecision = await reqPromise;
+
+  // Non-enrolled request resolves immediately without waiting for network AND never gets a StreamFilter.
+  assert.equal(reqDecision, undefined);
+  assert.equal(fake.getFilterRecord("req-stream-unenrolled"), undefined);
+
+  releaseNetwork();
   await initPromise;
+});
+
+test("respond-zentri-report merges into live record so concurrent enterpriseSent completion is preserved", async () => {
+  const fx = await makeTestTrustFixture();
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const reportKp = await deriveX25519KeyPair(new Uint8Array(32).fill(0x77));
+
+  let releaseEnterprise!: () => void;
+  const enterpriseGate = new Promise<void>((r) => {
+    releaseEnterprise = r;
+  });
+  let releaseZentri!: () => void;
+  const zentriGate = new Promise<void>((r) => {
+    releaseZentri = r;
+  });
+  let notifiedRecordId: string | null = null;
+
+  const fake = createFakeExtensionApi({
+    firefox: false,
+    managedData: {
+      report_endpoint: "https://secops.corp.example/mismatch",
+    },
+  });
+  const apiWithNotif: WebExtensionApi = {
+    ...fake.api,
+    notifications: {
+      create: async (notificationId) => {
+        notifiedRecordId = notificationId.replace(/^kyverify-mismatch:/, "");
+        return notificationId;
+      },
+      onClicked: { addListener: () => {} },
+    },
+  };
+
+  const controller = new KyVerifyController(apiWithNotif, {
+    trustAnchors: fx.trustAnchors1of1,
+    reportPins: {
+      endpointUrl: "https://reports.zentri.me/v1/report",
+      primaryKey: { keyId: "test-key", publicKeyBase64: bytesToBase64(reportKp.publicKey) },
+      backupKey: null,
+      spkiSha256Pins: [],
+    },
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url === "https://secops.corp.example/mismatch") {
+        await enterpriseGate;
+        return new Response("", { status: 202 });
+      }
+      if (url === "https://reports.zentri.me/v1/report") {
+        await zentriGate;
+        return new Response("", { status: 202 });
+      }
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  await controller.init();
+
+  const mismatchPromise = controller.handleMessage(
+    { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/z.js" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-live-merge",
+      tab: { id: 1, url: "https://drive.zentri.me/" },
+    },
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(notifiedRecordId);
+
+  // User starts sending the Zentri report BEFORE enterprise delivery completes
+  // (captures initial record with enterpriseSent=false).
+  const zentriPromise = controller.handleMessage(
+    {
+      type: "kyverify:ui:respond-zentri-report",
+      id: notifiedRecordId,
+      action: "send",
+      remember: false,
+    },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
+  );
   await new Promise((r) => setTimeout(r, 20));
 
-  assert.equal(rec.disconnected, true);
-  assert.equal(bytesToUtf8(rec.chunks[0] ?? new Uint8Array(0)), "chunk-1;");
+  // Enterprise delivery finishes FIRST (sets enterpriseSent=true on live record).
+  releaseEnterprise();
+  await mismatchPromise;
+
+  // Now Zentri report finishes SECOND -> MUST preserve enterpriseSent=true AND set zentriStatus="sent"!
+  releaseZentri();
+  await zentriPromise;
+
+  const after = (await controller.handleMessage(
+    { type: "kyverify:ui:get-mismatch", id: notifiedRecordId },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
+  )) as { readonly record: LocalMismatchRecord | null };
+  assert.equal(after.record?.enterpriseSent, true);
+  assert.equal(after.record?.zentriStatus, "sent");
 });
 
 test("user Zentri report choice made during slow enterprise delivery is preserved when delivery completes", async () => {

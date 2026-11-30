@@ -139,6 +139,8 @@ export class KyVerifyController {
   private firstRunDismissed = false;
   private firefoxSpkiBroken = false;
   private initPromise: Promise<void> | null = null;
+  private enrollmentPromise: Promise<void> | null = null;
+  private enrollmentLoaded = false;
   private initCompleted = false;
   private dnrInstalledReady = false;
   private enforcedReleaseSeqsByOrigin = new Map<string, string>();
@@ -156,6 +158,41 @@ export class KyVerifyController {
     this.feedBaseUrl = options.feedBaseUrl ?? RELEASE_FEED_BASE_URL;
     this.nowMs = options.nowMs ?? (() => Date.now());
     this.refreshIntervalMs = options.refreshIntervalMs ?? MANIFEST_REFRESH_INTERVAL_MS;
+  }
+
+  /**
+   * Fast local enrollment loader (storage.local + storage.managed only, no
+   * network I/O). Used by Firefox blocking request listeners so non-enrolled
+   * origins never wait on manifest fetches and never attach a StreamFilter.
+   */
+  private loadEnrollment(): Promise<void> {
+    if (this.enrollmentPromise !== null) {
+      return this.enrollmentPromise;
+    }
+    const run = (async () => {
+      const [persisted, managed] = await Promise.all([
+        loadPersistedState(this.api),
+        loadManagedConfig(this.api),
+      ]);
+
+      this.managedConfig = managed;
+      this.userOrigins = [...persisted.userOrigins];
+      this.floors = { ...persisted.floors };
+      this.highestSeen = { ...persisted.highestSeen };
+      this.cachedEnvelopes = { ...persisted.cachedEnvelopes };
+      this.mismatchRecords = [...persisted.mismatchRecords];
+      this.zentriPreference = persisted.zentriPreference;
+      this.zentriRateHistory = [...persisted.zentriRateHistory];
+      this.firstRunDismissed = persisted.firstRunDismissed;
+
+      this.enrolledOrigins = resolveEnrolledOrigins(this.managedConfig.origins, this.userOrigins);
+      this.enrollmentLoaded = true;
+    })().catch((err: unknown) => {
+      this.enrollmentPromise = null;
+      throw err;
+    });
+    this.enrollmentPromise = run;
+    return run;
   }
 
   /**
@@ -191,22 +228,7 @@ export class KyVerifyController {
   }
 
   private async runInit(): Promise<void> {
-    const [persisted, managed] = await Promise.all([
-      loadPersistedState(this.api),
-      loadManagedConfig(this.api),
-    ]);
-
-    this.managedConfig = managed;
-    this.userOrigins = [...persisted.userOrigins];
-    this.floors = { ...persisted.floors };
-    this.highestSeen = { ...persisted.highestSeen };
-    this.cachedEnvelopes = { ...persisted.cachedEnvelopes };
-    this.mismatchRecords = [...persisted.mismatchRecords];
-    this.zentriPreference = persisted.zentriPreference;
-    this.zentriRateHistory = [...persisted.zentriRateHistory];
-    this.firstRunDismissed = persisted.firstRunDismissed;
-
-    this.enrolledOrigins = resolveEnrolledOrigins(this.managedConfig.origins, this.userOrigins);
+    await this.loadEnrollment();
 
     // Install fail-closed LOCKDOWN_CSP rules BEFORE any network manifest fetches
     // so enrolled origins are protected immediately during startup.
@@ -650,8 +672,10 @@ export class KyVerifyController {
     // Install Firefox response body verifier OR Chrome/Edge webRequest observer.
     const firefoxInstalled = installFirefoxVerifiers({
       api: this.api,
-      isEnrollmentReady: () => this.initCompleted,
-      waitForEnrollment: () => this.init(),
+      isEnrollmentReady: () => this.enrollmentLoaded,
+      waitForEnrollment: () => this.loadEnrollment(),
+      isInitReady: () => this.initCompleted,
+      waitForInit: () => this.init(),
       getEnrolledOrigin: (origin) => this.enrolledOrigins.get(origin),
       getVerifiedReleases: (origin) => this.verifiedByOrigin.get(origin) ?? [],
       getActiveDocumentId: (tabId) =>
@@ -1318,8 +1342,12 @@ export class KyVerifyController {
             this.zentriPreference = "never";
             await saveZentriPreference(this.api, "never");
           }
-          const updated: LocalMismatchRecord = { ...record, zentriStatus: "declined" };
           const currentIdx = this.mismatchRecords.findIndex((r) => r.id === recordId);
+          const live = currentIdx >= 0 ? this.mismatchRecords[currentIdx] : undefined;
+          const updated: LocalMismatchRecord = {
+            ...(live ?? record),
+            zentriStatus: "declined",
+          };
           if (currentIdx >= 0) {
             this.mismatchRecords[currentIdx] = updated;
             await saveMismatchRecords(this.api, this.mismatchRecords);
@@ -1360,10 +1388,15 @@ export class KyVerifyController {
           nextStatus = "not-offered";
         }
 
-        // Re-locate by recordId after async send so concurrently prepended
-        // mismatch records are never overwritten and evicted records are skipped.
-        const updated: LocalMismatchRecord = { ...record, zentriStatus: nextStatus };
+        // Re-locate by recordId and merge into the LIVE record so concurrent
+        // updates to the same record (e.g. enterpriseSent flipping to true) and
+        // concurrently prepended records are both preserved.
         const currentIdx = this.mismatchRecords.findIndex((r) => r.id === recordId);
+        const live = currentIdx >= 0 ? this.mismatchRecords[currentIdx] : undefined;
+        const updated: LocalMismatchRecord = {
+          ...(live ?? record),
+          zentriStatus: nextStatus,
+        };
         if (currentIdx >= 0) {
           this.mismatchRecords[currentIdx] = updated;
           await saveMismatchRecords(this.api, this.mismatchRecords);
