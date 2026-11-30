@@ -84,6 +84,10 @@ export function installFirefoxVerifiers(params: {
   readonly isInitReady: () => boolean;
   /** Awaits full initialization (enrollment + initial manifest verification). */
   readonly waitForInit: () => Promise<void>;
+  /** Optional: true when a manifest refresh for this origin is currently in flight. */
+  readonly hasPendingRefresh?: (origin: string) => boolean;
+  /** Optional: awaits an in-flight manifest refresh for this origin before emitting CSP headers. */
+  readonly waitForPendingRefresh?: (origin: string) => Promise<void>;
   readonly getEnrolledOrigin: (origin: string) => EnrolledOrigin | undefined;
   readonly getVerifiedReleases: (origin: string) => readonly VerifiedRelease[];
   readonly getActiveDocumentId: (tabId: number) => string;
@@ -101,6 +105,11 @@ export function installFirefoxVerifiers(params: {
     return false;
   }
   const filterResponseData = wr.filterResponseData.bind(wr);
+  // Tracks enrolled requests with an active StreamFilter and snapshots the exact
+  // release set written into their CSP response header so body verification can
+  // never accept a release whose hashes were absent from that response's CSP.
+  const activeFilterRequestIds = new Set<string>();
+  const headerReleasesByRequestId = new Map<string, readonly VerifiedRelease[]>();
 
   const computeHeaderDecision = (
     details: WebRequestDetails,
@@ -109,12 +118,17 @@ export function installFirefoxVerifiers(params: {
     if (params.getEnrolledOrigin(origin) === undefined) {
       return undefined;
     }
-    const verified = params.getVerifiedReleases(origin);
+    const verified = [...params.getVerifiedReleases(origin)];
+    const oversized = details.url.length > MAX_VERIFIED_URL_LENGTH;
+    const effectiveReleases = oversized ? [] : verified;
+    if (activeFilterRequestIds.has(details.requestId)) {
+      headerReleasesByRequestId.set(details.requestId, effectiveReleases);
+    }
     const csp =
-      details.url.length > MAX_VERIFIED_URL_LENGTH || verified.length === 0
+      effectiveReleases.length === 0
         ? LOCKDOWN_CSP
         : buildEnforcedCsp(
-            verified.map((v) => ({
+            effectiveReleases.map((v) => ({
               normalizedCsp: v.normalizedCsp,
               scriptHashes: v.scriptHashes,
             })),
@@ -142,6 +156,7 @@ export function installFirefoxVerifiers(params: {
     }
 
     const filter = filterResponseData(details.requestId);
+    activeFilterRequestIds.add(details.requestId);
     const chunks: Uint8Array[] = [];
     let totalLength = 0;
     let overflow = false;
@@ -158,6 +173,9 @@ export function installFirefoxVerifiers(params: {
 
     filter.onstop = () => {
       void (async () => {
+        activeFilterRequestIds.delete(details.requestId);
+        const headerSnapshot = headerReleasesByRequestId.get(details.requestId);
+        headerReleasesByRequestId.delete(details.requestId);
         if (!params.isInitReady()) {
           try {
             await params.waitForInit();
@@ -203,12 +221,17 @@ export function installFirefoxVerifiers(params: {
           offset += c.byteLength;
         }
 
-        const verifiedReleases = params.getVerifiedReleases(origin);
+        // If onHeadersReceived already emitted a CSP header for this request,
+        // verify the response body strictly against the release set encoded in
+        // that header so a newly refreshed release is never released under an
+        // incompatible older CSP.
+        const candidateReleases =
+          headerSnapshot !== undefined ? headerSnapshot : params.getVerifiedReleases(origin);
         const decision = await verifyFirefoxResponseBody({
           resourceType,
           rawUrl: details.url,
           bodyBytes: combined,
-          acceptedManifests: verifiedReleases.map((v) => v.manifest),
+          acceptedManifests: candidateReleases.map((v) => v.manifest),
         });
 
         if (decision.allow) {
@@ -284,6 +307,8 @@ export function installFirefoxVerifiers(params: {
     };
 
     filter.onerror = () => {
+      activeFilterRequestIds.delete(details.requestId);
+      headerReleasesByRequestId.delete(details.requestId);
       if (isMainFrame) {
         params.onMainFrameRequestError?.({
           tabId: details.tabId,
@@ -322,16 +347,32 @@ export function installFirefoxVerifiers(params: {
         return;
       }
 
+      const resolveHeadersAfterRefresh = ():
+        | { readonly responseHeaders?: HttpHeader[] }
+        | undefined
+        | Promise<{ readonly responseHeaders?: HttpHeader[] } | undefined> => {
+        if (
+          params.waitForPendingRefresh !== undefined &&
+          params.hasPendingRefresh?.(origin) === true
+        ) {
+          return params
+            .waitForPendingRefresh(origin)
+            .catch(() => {})
+            .then(() => computeHeaderDecision(details, origin));
+        }
+        return computeHeaderDecision(details, origin);
+      };
+
       if (params.isEnrollmentReady()) {
         if (params.getEnrolledOrigin(origin) === undefined) {
           return;
         }
         if (params.isInitReady()) {
-          return computeHeaderDecision(details, origin);
+          return resolveHeadersAfterRefresh();
         }
         return params
           .waitForInit()
-          .then(() => computeHeaderDecision(details, origin))
+          .then(() => resolveHeadersAfterRefresh())
           .catch(() => ({
             responseHeaders: replaceSecurityHeaders(details.responseHeaders, LOCKDOWN_CSP),
           }));
@@ -345,7 +386,7 @@ export function installFirefoxVerifiers(params: {
           if (params.getEnrolledOrigin(origin) === undefined) {
             return undefined;
           }
-          return params.waitForInit().then(() => computeHeaderDecision(details, origin));
+          return params.waitForInit().then(() => resolveHeadersAfterRefresh());
         })
         .catch(() => ({
           responseHeaders: replaceSecurityHeaders(details.responseHeaders, LOCKDOWN_CSP),

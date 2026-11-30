@@ -999,6 +999,17 @@ export class KyVerifyController {
       waitForEnrollment: () => this.loadEnrollment(),
       isInitReady: () => this.initCompleted,
       waitForInit: () => this.init(),
+      hasPendingRefresh: (origin) => this.inFlightRefreshByOrigin.has(origin),
+      waitForPendingRefresh: async (origin) => {
+        const pending = this.inFlightRefreshByOrigin.get(origin);
+        if (pending !== undefined) {
+          try {
+            await pending;
+          } catch {
+            // Refresh errors fall through to existing verified releases or LOCKDOWN_CSP.
+          }
+        }
+      },
       getEnrolledOrigin: (origin) => this.enrolledOrigins.get(origin),
       getVerifiedReleases: (origin) => this.verifiedByOrigin.get(origin) ?? [],
       getActiveDocumentId: (tabId) =>

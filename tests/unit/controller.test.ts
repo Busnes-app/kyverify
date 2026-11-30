@@ -4713,3 +4713,189 @@ test("mismatch on an open v1 document after refresh accepts v2 attributes releas
     assert.equal(rec.sequence, 41);
   }
 });
+
+test("Firefox coordinates refresh and header/body policy snapshots so v2 HTML is never released under v1 CSP", async () => {
+  const fx = await makeTestTrustFixture();
+  const htmlV1 = utf8ToBytes("<!doctype html><html><body>ff-v1</body></html>");
+  const htmlV2 = utf8ToBytes("<!doctype html><html><body>ff-v2</body></html>");
+  const envV1 = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      version: "2026.12.1",
+      sequence: 41,
+      min_sequence: 35,
+      htmlBytes: htmlV1,
+      scriptBytes: utf8ToBytes("console.log('ff-v1-script');"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const envV2 = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      version: "2026.12.2",
+      sequence: 42,
+      min_sequence: 35,
+      htmlBytes: htmlV2,
+      scriptBytes: utf8ToBytes("console.log('ff-v2-script');"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let clockMs = 1_700_000_000_000;
+  let serveV2 = false;
+  let holdV2Refresh = false;
+  let markV2RefreshStarted!: () => void;
+  const v2RefreshStarted = new Promise<void>((r) => {
+    markV2RefreshStarted = r;
+  });
+  let releaseV2Refresh!: () => void;
+  const v2RefreshGate = new Promise<void>((r) => {
+    releaseV2Refresh = r;
+  });
+
+  const fake = createFakeExtensionApi({ firefox: true });
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "firefox", majorVersion: "151" },
+    nowMs: () => clockMs,
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        if (serveV2 && holdV2Refresh) {
+          holdV2Refresh = false;
+          markV2RefreshStarted();
+          await v2RefreshGate;
+        }
+        return new Response(JSON.stringify(serveV2 ? [envV2, envV1] : envV1), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  // Case 1: Refresh completes BETWEEN onHeadersReceived (which emitted v1-only CSP)
+  // and filter.onstop -> v2 HTML MUST NOT pass under v1's incompatible CSP!
+  await fake.triggerBeforeRequest({
+    requestId: "req-ff-race-1",
+    url: "https://drive.zentri.me/",
+    tabId: 106,
+    frameId: 0,
+    type: "main_frame",
+  });
+  const headers1 = await fake.triggerHeadersReceived({
+    requestId: "req-ff-race-1",
+    url: "https://drive.zentri.me/",
+    tabId: 106,
+    frameId: 0,
+    type: "main_frame",
+    responseHeaders: [],
+  });
+  const csp1 = headers1?.responseHeaders?.find(
+    (h) => h.name.toLowerCase() === "content-security-policy",
+  )?.value;
+  const v2ScriptHash = Object.values(envV2.manifest.files).find((h) =>
+    envV2.manifest.csp.includes(h),
+  );
+  assert.ok(csp1 && v2ScriptHash && !csp1.includes(v2ScriptHash), "headers1 must carry v1-only CSP");
+
+  // Now refresh completes and accepts v2 BEFORE filter.onstop runs!
+  serveV2 = true;
+  await controller.maybeRefreshOrigin(
+    {
+      origin: "https://drive.zentri.me",
+      app: "kydrive-web",
+      channel: "stable",
+      source: "builtin",
+    },
+    true,
+  );
+
+  const rec1 = fake.getFilterRecord("req-ff-race-1");
+  assert.ok(rec1);
+  rec1.filter.ondata?.({ data: toBufferSource(htmlV2) });
+  rec1.filter.onstop?.();
+  await waitForFilterDone(rec1);
+
+  assert.equal(rec1.closed, true);
+  const written1 = bytesToUtf8(rec1.chunks[0] ?? new Uint8Array(0));
+  assert.ok(written1.includes("Blocked by Zentri Verify"), "v2 HTML must be stubbed under v1 CSP");
+  assert.equal(written1.includes("ff-v2"), false);
+
+  const hello1 = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      tab: { id: 106, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(hello1.verified, false);
+
+  // Case 2: TTL-triggered refresh started at onBeforeRequest is awaited by onHeadersReceived,
+  // so headers and body BOTH see v2 coherently and verify cleanly!
+  // Reset back to v1 first, then advance clock past TTL and deploy v2.
+  serveV2 = false;
+  await controller.maybeRefreshOrigin(
+    {
+      origin: "https://drive.zentri.me",
+      app: "kydrive-web",
+      channel: "stable",
+      source: "builtin",
+    },
+    true,
+  );
+  serveV2 = true;
+  holdV2Refresh = true;
+  clockMs += MANIFEST_REFRESH_INTERVAL_MS + 1000;
+
+  await fake.triggerBeforeRequest({
+    requestId: "req-ff-race-2",
+    url: "https://drive.zentri.me/",
+    tabId: 107,
+    frameId: 0,
+    type: "main_frame",
+  });
+  await v2RefreshStarted;
+
+  const headers2Promise = fake.triggerHeadersReceived({
+    requestId: "req-ff-race-2",
+    url: "https://drive.zentri.me/",
+    tabId: 107,
+    frameId: 0,
+    type: "main_frame",
+    responseHeaders: [],
+  });
+  releaseV2Refresh();
+  const headers2 = await headers2Promise;
+  const csp2 = headers2?.responseHeaders?.find(
+    (h) => h.name.toLowerCase() === "content-security-policy",
+  )?.value;
+  assert.ok(csp2 && csp2.includes(v2ScriptHash), "headers2 must include v2 script hash after refresh");
+
+  const rec2 = fake.getFilterRecord("req-ff-race-2");
+  assert.ok(rec2);
+  rec2.filter.ondata?.({ data: toBufferSource(htmlV2) });
+  rec2.filter.onstop?.();
+  await waitForFilterDone(rec2);
+
+  assert.equal(rec2.closed, true);
+  const written2 = bytesToUtf8(rec2.chunks[0] ?? new Uint8Array(0));
+  assert.equal(written2, "<!doctype html><html><body>ff-v2</body></html>");
+
+  const hello2 = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      tab: { id: 107, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean; readonly status?: { readonly version: string } };
+  assert.equal(hello2.verified, true);
+  assert.equal(hello2.status?.version, "2026.12.2");
+});
