@@ -411,6 +411,8 @@ export class KyVerifyController {
     const primaryRelease = accepted[0];
 
     const recordId = generateReportId();
+    const fk = floorKey(app, channel);
+    const highestSeq = this.highestSeen[fk] ?? null;
     const baseRecord: LocalMismatchRecord = {
       id: recordId,
       origin: params.origin,
@@ -438,6 +440,22 @@ export class KyVerifyController {
       zentriStatus: "not-offered",
     };
 
+    const eligibility = isEligibleForZentriReport({
+      record: baseRecord,
+      managedConfig: this.managedConfig,
+      highestSeenSequence: highestSeq,
+    });
+    const initialZentriStatus: LocalMismatchRecord["zentriStatus"] = !eligibility.eligible
+      ? "not-offered"
+      : this.zentriPreference === "never"
+        ? "declined"
+        : "pending-ask";
+
+    const initialRecord: LocalMismatchRecord = {
+      ...baseRecord,
+      zentriStatus: initialZentriStatus,
+    };
+
     const verdict: DocumentVerdictState = {
       kind: "mismatch",
       origin: params.origin,
@@ -447,68 +465,62 @@ export class KyVerifyController {
       reason: params.reason,
     };
     this.verdicts.setVerdict({ tabId: params.tabId, documentId: params.documentId }, verdict);
+
+    // Persist the initial record BEFORE showing the notification so clicking
+    // the notification during slow network delivery always opens this record.
+    this.mismatchRecords = [initialRecord, ...this.mismatchRecords].slice(0, 100);
+    await saveMismatchRecords(this.api, this.mismatchRecords);
     await updateTabBadge(this.api, params.tabId, verdict);
     await showMismatchNotification(this.api, recordId, params.origin, params.kind);
 
     // 1. Enterprise admin endpoint (automatic when managed report_endpoint is set).
     const enterpriseSent = await sendEnterpriseReport({
-      record: baseRecord,
+      record: initialRecord,
       managedConfig: this.managedConfig,
       fetchFn: this.fetchFn,
     });
 
-    // 2. Opt-in Zentri report eligibility & automatic send only if user chose "always".
-    const fk = floorKey(app, channel);
-    const highestSeq = this.highestSeen[fk] ?? null;
-    const eligibility = isEligibleForZentriReport({
-      record: baseRecord,
-      managedConfig: this.managedConfig,
-      highestSeenSequence: highestSeq,
-    });
-
-    let zentriStatus: LocalMismatchRecord["zentriStatus"] = "not-offered";
-    if (eligibility.eligible) {
-      if (this.zentriPreference === "never") {
-        zentriStatus = "declined";
-      } else if (this.zentriPreference === "always") {
-        const outcome = await sendOptInZentriReport({
-          record: baseRecord,
-          managedConfig: this.managedConfig,
-          highestSeenSequence: highestSeq,
-          rateHistory: this.zentriRateHistory,
-          pins: this.reportPins,
-          kyverifyVersion: this.api.runtime.getManifest().version,
-          browserName: this.browserInfo.name,
-          browserVersion: this.browserInfo.majorVersion,
-          nowMs: this.nowMs(),
-          spkiPinBroken: this.firefoxSpkiBroken,
-          fetchFn: this.fetchFn,
-        });
-        if (outcome.status === "sent") {
-          this.zentriRateHistory = [...outcome.updatedHistory];
-          await saveZentriRateHistory(this.api, this.zentriRateHistory);
-          zentriStatus = "sent";
-        } else if (outcome.status === "rate-limited") {
-          this.zentriRateHistory = [...outcome.updatedHistory];
-          await saveZentriRateHistory(this.api, this.zentriRateHistory);
-          zentriStatus = "rate-limited";
-        } else if (outcome.status === "failed") {
-          zentriStatus = "failed";
-        } else {
-          zentriStatus = "not-offered";
-        }
+    // 2. Opt-in Zentri automatic send ONLY if eligible and user chose "always".
+    let zentriStatus: LocalMismatchRecord["zentriStatus"] = initialZentriStatus;
+    if (eligibility.eligible && this.zentriPreference === "always") {
+      const outcome = await sendOptInZentriReport({
+        record: initialRecord,
+        managedConfig: this.managedConfig,
+        highestSeenSequence: highestSeq,
+        rateHistory: this.zentriRateHistory,
+        pins: this.reportPins,
+        kyverifyVersion: this.api.runtime.getManifest().version,
+        browserName: this.browserInfo.name,
+        browserVersion: this.browserInfo.majorVersion,
+        nowMs: this.nowMs(),
+        spkiPinBroken: this.firefoxSpkiBroken,
+        fetchFn: this.fetchFn,
+      });
+      if (outcome.status === "sent") {
+        this.zentriRateHistory = [...outcome.updatedHistory];
+        await saveZentriRateHistory(this.api, this.zentriRateHistory);
+        zentriStatus = "sent";
+      } else if (outcome.status === "rate-limited") {
+        this.zentriRateHistory = [...outcome.updatedHistory];
+        await saveZentriRateHistory(this.api, this.zentriRateHistory);
+        zentriStatus = "rate-limited";
+      } else if (outcome.status === "failed") {
+        zentriStatus = "failed";
       } else {
-        zentriStatus = "pending-ask";
+        zentriStatus = "not-offered";
       }
     }
 
     const finalRecord: LocalMismatchRecord = {
-      ...baseRecord,
+      ...initialRecord,
       enterpriseSent,
       zentriStatus,
     };
-    this.mismatchRecords = [finalRecord, ...this.mismatchRecords].slice(0, 100);
-    await saveMismatchRecords(this.api, this.mismatchRecords);
+    const currentIdx = this.mismatchRecords.findIndex((r) => r.id === recordId);
+    if (currentIdx >= 0) {
+      this.mismatchRecords[currentIdx] = finalRecord;
+      await saveMismatchRecords(this.api, this.mismatchRecords);
+    }
     return finalRecord;
   }
 

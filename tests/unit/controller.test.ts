@@ -1027,3 +1027,87 @@ test("concurrent mismatch during respond-zentri-report updates the original reco
   assert.equal(recA.id, recordAId);
   assert.equal(recA.zentriStatus, "sent");
 });
+
+test("mismatch record is persisted before notification fires so clicking mid-delivery finds the exact record", async () => {
+  const fx = await makeTestTrustFixture();
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let releaseEnterprise!: () => void;
+  const enterpriseGate = new Promise<void>((r) => {
+    releaseEnterprise = r;
+  });
+  let notifiedRecordId: string | null = null;
+
+  const fake = createFakeExtensionApi({
+    firefox: false,
+    managedData: {
+      report_endpoint: "https://secops.corp.example/mismatch",
+    },
+  });
+  const apiWithNotif: WebExtensionApi = {
+    ...fake.api,
+    notifications: {
+      create: async (notificationId) => {
+        notifiedRecordId = notificationId.replace(/^kyverify-mismatch:/, "");
+        return notificationId;
+      },
+      onClicked: { addListener: () => {} },
+    },
+  };
+
+  const controller = new KyVerifyController(apiWithNotif, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url === "https://secops.corp.example/mismatch") {
+        await enterpriseGate;
+        return new Response("", { status: 202 });
+      }
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  await controller.init();
+
+  const mismatchPromise = controller.handleMessage(
+    { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/slow.js" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-notif",
+      tab: { id: 1, url: "https://drive.zentri.me/" },
+    },
+  );
+  await new Promise((r) => setTimeout(r, 20));
+
+  // Notification already fired while enterprise delivery is still pending.
+  assert.ok(notifiedRecordId, "notification should fire immediately");
+
+  // Clicking the notification RIGHT NOW must find the exact newly created record!
+  const midDelivery = (await controller.handleMessage(
+    { type: "kyverify:ui:get-mismatch", id: notifiedRecordId },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
+  )) as { readonly ok: boolean; readonly record: LocalMismatchRecord | null };
+  assert.equal(midDelivery.ok, true);
+  assert.equal(midDelivery.record?.id, notifiedRecordId);
+  assert.equal(midDelivery.record?.enterpriseSent, false);
+
+  releaseEnterprise();
+  await mismatchPromise;
+
+  const afterDelivery = (await controller.handleMessage(
+    { type: "kyverify:ui:get-mismatch", id: notifiedRecordId },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
+  )) as { readonly ok: boolean; readonly record: LocalMismatchRecord | null };
+  assert.equal(afterDelivery.record?.id, notifiedRecordId);
+  assert.equal(afterDelivery.record?.enterpriseSent, true);
+});
