@@ -5279,3 +5279,83 @@ test("Firefox requires a matching navigation commit before publishing verificati
   )) as { readonly verified: boolean };
   assert.equal(helloB.verified, true);
 });
+
+test("Chrome clears previous green badge immediately on navigation commit before manifest refresh completes or fails", async () => {
+  const fx = await makeTestTrustFixture();
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let clockMs = 1_700_000_000_000;
+  let holdRefreshOnce = false;
+  let markRefreshStarted!: () => void;
+  const refreshStarted = new Promise<void>((r) => {
+    markRefreshStarted = r;
+  });
+  let releaseRefresh!: () => void;
+  const refreshGate = new Promise<void>((r) => {
+    releaseRefresh = r;
+  });
+
+  const fake = createFakeExtensionApi({ firefox: false });
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    nowMs: () => clockMs,
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        if (holdRefreshOnce) {
+          holdRefreshOnce = false;
+          markRefreshStarted();
+          await refreshGate;
+        }
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  // 1. Start with a verified green tab.
+  await navigateChrome(fake, controller, {
+    tabId: 113,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+    documentId: "doc-green-before-unlisted",
+  });
+  assert.equal(fake.badgeByTab.get(113), "OK");
+
+  // 2. Commit an unlisted document while TTL refresh is paused -> badge MUST clear BEFORE refresh finishes!
+  clockMs += MANIFEST_REFRESH_INTERVAL_MS + 1000;
+  holdRefreshOnce = true;
+  const unlistedNav = navigateChrome(fake, controller, {
+    tabId: 113,
+    frameId: 0,
+    url: "https://drive.zentri.me/unlisted-injected.html",
+    documentId: "doc-unlisted-pending",
+  });
+  await refreshStarted;
+
+  assert.equal(fake.badgeByTab.get(113), "", "previous green badge must clear before refresh finishes");
+  const midHello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/unlisted-injected.html",
+      frameId: 0,
+      documentId: "doc-unlisted-pending",
+      tab: { id: 113, url: "https://drive.zentri.me/unlisted-injected.html" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(midHello.verified, false);
+
+  // Release refresh -> unlisted document finishes as mismatch ("!").
+  releaseRefresh();
+  await unlistedNav;
+  assert.equal(fake.badgeByTab.get(113), "!");
+});

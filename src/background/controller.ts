@@ -1578,6 +1578,13 @@ export class KyVerifyController {
       enrolled.app,
       enrolled.channel,
     );
+    // Clear the previous document's toolbar badge immediately before awaiting
+    // any refresh or validation so a newly committed document can never inherit
+    // a trusted green indicator while refresh is in flight or if refresh fails.
+    await updateTabBadge(this.api, details.tabId, null);
+    if (this.verdicts.getActiveDocumentId(details.tabId) !== docId) {
+      return;
+    }
 
     if (details.url.length > MAX_VERIFIED_URL_LENGTH) {
       await this.recordMismatch({
