@@ -94,6 +94,7 @@ const VERB_RATE_LIMIT_WINDOW_MS = 60_000;
 
 /** Minimum interval between automatic per-origin manifest refreshes on navigation. */
 export const MANIFEST_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+export const MANIFEST_RETRY_INTERVAL_MS = 30 * 1000;
 export const MAX_CACHED_ENVELOPES_PER_CHANNEL = 8;
 
 interface OriginVerificationSummary {
@@ -110,6 +111,7 @@ export interface ControllerOptions {
   readonly feedBaseUrl?: string;
   readonly nowMs?: () => number;
   readonly refreshIntervalMs?: number;
+  readonly retryIntervalMs?: number;
 }
 
 interface InstalledOriginPolicy {
@@ -139,6 +141,7 @@ export class KyVerifyController {
   private readonly feedBaseUrl: string;
   private readonly nowMs: () => number;
   private readonly refreshIntervalMs: number;
+  private readonly retryIntervalMs: number;
 
   private managedConfig: ManagedConfig = EMPTY_MANAGED_CONFIG;
   private userOrigins: EnrolledOrigin[] = [];
@@ -152,6 +155,7 @@ export class KyVerifyController {
   private inFlightRefreshByOrigin = new Map<string, Promise<boolean>>();
   private mismatchRecords: LocalMismatchRecord[] = [];
   private enterpriseDeliveryInFlight = new Set<string>();
+  private zentriAutoPending = new Set<string>();
   private zentriDispatchState = new Map<string, "sending" | "sent" | "declined">();
   private zentriSendQueue: Promise<void> = Promise.resolve();
   private zentriPreference: ZentriReportPreference = "ask";
@@ -195,6 +199,7 @@ export class KyVerifyController {
     this.feedBaseUrl = options.feedBaseUrl ?? RELEASE_FEED_BASE_URL;
     this.nowMs = options.nowMs ?? (() => Date.now());
     this.refreshIntervalMs = options.refreshIntervalMs ?? MANIFEST_REFRESH_INTERVAL_MS;
+    this.retryIntervalMs = options.retryIntervalMs ?? MANIFEST_RETRY_INTERVAL_MS;
   }
 
   /**
@@ -396,7 +401,8 @@ export class KyVerifyController {
     const lastRefresh = this.lastRefreshByOrigin.get(enrolled.origin) ?? 0;
     const elapsed = this.nowMs() - lastRefresh;
     const hasAccepted = (this.verifiedByOrigin.get(enrolled.origin)?.length ?? 0) > 0;
-    if (!force && hasAccepted && elapsed < this.refreshIntervalMs) {
+    const cooldownMs = hasAccepted ? this.refreshIntervalMs : this.retryIntervalMs;
+    if (!force && lastRefresh > 0 && elapsed < cooldownMs) {
       return false;
     }
 
@@ -605,6 +611,10 @@ export class KyVerifyController {
     if (this.managedConfig.report_endpoint !== null) {
       this.enterpriseDeliveryInFlight.add(recordId);
     }
+    const willAutoSendZentri = eligibility.eligible && this.zentriPreference === "always";
+    if (willAutoSendZentri) {
+      this.zentriAutoPending.add(recordId);
+    }
     const nextRecords = [initialRecord, ...this.mismatchRecords].slice(0, 100);
     if (this.mismatchRecords.length >= 100) {
       const retainedIds = new Set(nextRecords.map((r) => r.id));
@@ -648,56 +658,60 @@ export class KyVerifyController {
     //    Serialized through zentriSendQueue so concurrent sends never race on
     //    zentriRateHistory or bypass per-origin-release / daily rate limits.
     let autoZentriStatus: LocalMismatchRecord["zentriStatus"] | null = null;
-    if (eligibility.eligible && this.zentriPreference === "always") {
-      autoZentriStatus = await this.enqueueZentriSend(async () => {
-        const liveBeforeAuto = this.mismatchRecords.find((r) => r.id === recordId);
-        const dispatchState = this.zentriDispatchState.get(recordId);
-        if (
-          this.zentriPreference !== "always" ||
-          liveBeforeAuto === undefined ||
-          liveBeforeAuto.zentriStatus !== "pending-ask" ||
-          dispatchState !== undefined
-        ) {
-          return null;
-        }
-        this.zentriDispatchState.set(recordId, "sending");
-        try {
-          const outcome = await sendOptInZentriReport({
-            record: initialRecord,
-            managedConfig: this.managedConfig,
-            highestSeenSequence: highestSeq,
-            rateHistory: this.zentriRateHistory,
-            pins: this.reportPins,
-            kyverifyVersion: this.api.runtime.getManifest().version,
-            browserName: this.browserInfo.name,
-            browserVersion: this.browserInfo.majorVersion,
-            nowMs: this.nowMs(),
-            spkiPinBroken: this.firefoxSpkiBroken,
-            fetchFn: this.fetchFn,
-          });
-          if (outcome.status === "sent") {
-            this.zentriDispatchState.set(recordId, "sent");
-            this.zentriRateHistory = [...outcome.updatedHistory];
-            await saveZentriRateHistory(this.api, this.zentriRateHistory);
-            return "sent" as const;
+    try {
+      if (eligibility.eligible && this.zentriPreference === "always") {
+        autoZentriStatus = await this.enqueueZentriSend(async () => {
+          const liveBeforeAuto = this.mismatchRecords.find((r) => r.id === recordId);
+          const dispatchState = this.zentriDispatchState.get(recordId);
+          if (
+            this.zentriPreference !== "always" ||
+            liveBeforeAuto === undefined ||
+            liveBeforeAuto.zentriStatus !== "pending-ask" ||
+            dispatchState !== undefined
+          ) {
+            return null;
           }
-          if (outcome.status === "rate-limited") {
+          this.zentriDispatchState.set(recordId, "sending");
+          try {
+            const outcome = await sendOptInZentriReport({
+              record: initialRecord,
+              managedConfig: this.managedConfig,
+              highestSeenSequence: highestSeq,
+              rateHistory: this.zentriRateHistory,
+              pins: this.reportPins,
+              kyverifyVersion: this.api.runtime.getManifest().version,
+              browserName: this.browserInfo.name,
+              browserVersion: this.browserInfo.majorVersion,
+              nowMs: this.nowMs(),
+              spkiPinBroken: this.firefoxSpkiBroken,
+              fetchFn: this.fetchFn,
+            });
+            if (outcome.status === "sent") {
+              this.zentriDispatchState.set(recordId, "sent");
+              this.zentriRateHistory = [...outcome.updatedHistory];
+              await saveZentriRateHistory(this.api, this.zentriRateHistory);
+              return "sent" as const;
+            }
+            if (outcome.status === "rate-limited") {
+              this.zentriDispatchState.delete(recordId);
+              this.zentriRateHistory = [...outcome.updatedHistory];
+              await saveZentriRateHistory(this.api, this.zentriRateHistory);
+              return "rate-limited" as const;
+            }
+            if (outcome.status === "failed") {
+              this.zentriDispatchState.delete(recordId);
+              return "failed" as const;
+            }
             this.zentriDispatchState.delete(recordId);
-            this.zentriRateHistory = [...outcome.updatedHistory];
-            await saveZentriRateHistory(this.api, this.zentriRateHistory);
-            return "rate-limited" as const;
-          }
-          if (outcome.status === "failed") {
+            return "not-offered" as const;
+          } catch {
             this.zentriDispatchState.delete(recordId);
             return "failed" as const;
           }
-          this.zentriDispatchState.delete(recordId);
-          return "not-offered" as const;
-        } catch {
-          this.zentriDispatchState.delete(recordId);
-          return "failed" as const;
-        }
-      });
+        });
+      }
+    } finally {
+      this.zentriAutoPending.delete(recordId);
     }
 
     // Merge delivery outcomes into the LIVE record so any user send/decline
@@ -1750,6 +1764,9 @@ export class KyVerifyController {
           ok: true,
           record,
           enterprisePending: this.enterpriseDeliveryInFlight.has(record.id),
+          zentriPending:
+            this.zentriAutoPending.has(record.id) ||
+            this.zentriDispatchState.get(record.id) === "sending",
           records: this.mismatchRecords,
           managedConfig: this.managedConfig,
           zentriPreference: this.zentriPreference,
@@ -1796,6 +1813,7 @@ export class KyVerifyController {
 
           // Cancel any queued automatic delivery synchronously BEFORE any await
           // so pending recordMismatch work sees "declined" immediately.
+          this.zentriAutoPending.delete(recordId);
           this.zentriDispatchState.set(recordId, "declined");
           const initialIdx = this.mismatchRecords.findIndex((r) => r.id === recordId);
           if (initialIdx >= 0) {

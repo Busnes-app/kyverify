@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   KyVerifyController,
   MANIFEST_REFRESH_INTERVAL_MS,
+  MANIFEST_RETRY_INTERVAL_MS,
   MAX_CACHED_ENVELOPES_PER_CHANNEL,
 } from "../../src/background/controller.js";
 import { extractHttpsOrigin, originToMatchPattern } from "../../src/config/origins.js";
@@ -2804,4 +2805,170 @@ test("Firefox history and bfcache restores of a retired document after visiting 
     },
   )) as { readonly verified: boolean };
   assert.equal(helloAfterBfcache.verified, false);
+});
+
+test("unsuccessful manifest refreshes obey bounded retry cooldown while allowing forced refresh", async () => {
+  const fx = await makeTestTrustFixture();
+  let clockMs = 1_800_000_000_000;
+  let fetchCount = 0;
+
+  const fake = createFakeExtensionApi({ firefox: false });
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    nowMs: () => clockMs,
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web") || url.startsWith("https://drive.zentri.me/")) {
+        fetchCount += 1;
+      }
+      return new Response("", { status: 503 });
+    },
+  });
+  await controller.init();
+  const afterInitFetches = fetchCount;
+  assert.ok(afterInitFetches > 0);
+
+  // Within retry cooldown: non-forced refresh MUST NOT hit the network again!
+  clockMs += 5_000;
+  await controller.maybeRefreshOrigin(
+    {
+      origin: "https://drive.zentri.me",
+      app: "kydrive-web",
+      channel: "stable",
+      source: "builtin",
+    },
+    false,
+  );
+  assert.equal(fetchCount, afterInitFetches);
+
+  // Forced refresh bypasses retry cooldown.
+  await controller.maybeRefreshOrigin(
+    {
+      origin: "https://drive.zentri.me",
+      app: "kydrive-web",
+      channel: "stable",
+      source: "builtin",
+    },
+    true,
+  );
+  const afterForcedFetches = fetchCount;
+  assert.ok(afterForcedFetches > afterInitFetches);
+
+  // Once retry cooldown elapses, automatic retry runs again.
+  clockMs += MANIFEST_RETRY_INTERVAL_MS + 1000;
+  await controller.maybeRefreshOrigin(
+    {
+      origin: "https://drive.zentri.me",
+      app: "kydrive-web",
+      channel: "stable",
+      source: "builtin",
+    },
+    false,
+  );
+  assert.ok(fetchCount > afterForcedFetches);
+});
+
+test("get-mismatch reports zentriPending=true after enterprise delivery finishes until queued Zentri send completes", async () => {
+  const fx = await makeTestTrustFixture();
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const reportKp = await deriveX25519KeyPair(new Uint8Array(32).fill(0x55));
+
+  let releaseZentri!: () => void;
+  const zentriGate = new Promise<void>((r) => {
+    releaseZentri = r;
+  });
+  let notifiedId: string | null = null;
+
+  const fake = createFakeExtensionApi({
+    firefox: false,
+    managedData: {
+      report_endpoint: "https://secops.corp.example/mismatch",
+    },
+  });
+  const apiWithNotif: WebExtensionApi = {
+    ...fake.api,
+    notifications: {
+      create: async (notificationId) => {
+        notifiedId = notificationId.replace(/^kyverify-mismatch:/, "");
+        return notificationId;
+      },
+      onClicked: { addListener: () => {} },
+    },
+  };
+
+  const controller = new KyVerifyController(apiWithNotif, {
+    trustAnchors: fx.trustAnchors1of1,
+    reportPins: {
+      endpointUrl: "https://reports.zentri.me/v1/report",
+      primaryKey: { keyId: "test-key", publicKeyBase64: bytesToBase64(reportKp.publicKey) },
+      backupKey: null,
+      spkiSha256Pins: [],
+    },
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url === "https://secops.corp.example/mismatch") {
+        return new Response("", { status: 202 });
+      }
+      if (url === "https://reports.zentri.me/v1/report") {
+        await zentriGate;
+        return new Response("", { status: 202 });
+      }
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  await controller.init();
+  await controller.handleMessage(
+    { type: "kyverify:ui:set-zentri-preference", preference: "always" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  );
+
+  const mismatchPromise = controller.handleMessage(
+    { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/auto-poll.js" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-auto-poll",
+      tab: { id: 1, url: "https://drive.zentri.me/" },
+    },
+  );
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(notifiedId);
+
+  // Enterprise delivery has already finished, while Zentri send is still awaiting zentriGate!
+  const mid = (await controller.handleMessage(
+    { type: "kyverify:ui:get-mismatch", id: notifiedId },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
+  )) as {
+    readonly enterprisePending?: boolean;
+    readonly zentriPending?: boolean;
+    readonly record: LocalMismatchRecord | null;
+  };
+  assert.equal(mid.enterprisePending, false);
+  assert.equal(mid.zentriPending, true);
+  assert.equal(mid.record?.enterpriseSent, true);
+
+  releaseZentri();
+  await mismatchPromise;
+
+  const done = (await controller.handleMessage(
+    { type: "kyverify:ui:get-mismatch", id: notifiedId },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
+  )) as {
+    readonly enterprisePending?: boolean;
+    readonly zentriPending?: boolean;
+    readonly record: LocalMismatchRecord | null;
+  };
+  assert.equal(done.enterprisePending, false);
+  assert.equal(done.zentriPending, false);
+  assert.equal(done.record?.zentriStatus, "sent");
 });

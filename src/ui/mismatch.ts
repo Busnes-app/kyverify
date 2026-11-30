@@ -13,6 +13,7 @@ interface MismatchResponse {
   readonly ok: boolean;
   readonly record: LocalMismatchRecord | null;
   readonly enterprisePending?: boolean;
+  readonly zentriPending?: boolean;
   readonly managedConfig?: ManagedConfig;
   readonly zentriEligible?: boolean;
   readonly previewPayload?: ZentriReportPayload | null;
@@ -128,8 +129,10 @@ async function initMismatchPage(): Promise<void> {
   };
   renderEnterpriseStatus(currentRecord, resp.enterprisePending === true);
 
-  let updateZentriStatusUi: ((status: LocalMismatchRecord["zentriStatus"]) => void) | null = null;
-  if (resp.enterprisePending === true && resp.managedConfig?.report_endpoint) {
+  let updateZentriStatusUi:
+    | ((status: LocalMismatchRecord["zentriStatus"], pending?: boolean) => void)
+    | null = null;
+  if (resp.enterprisePending === true || resp.zentriPending === true) {
     let attempts = 0;
     const poll = (): void => {
       attempts += 1;
@@ -144,15 +147,11 @@ async function initMismatchPage(): Promise<void> {
             return;
           }
           currentRecord = latest.record;
-          const stillPending = latest.enterprisePending === true;
-          renderEnterpriseStatus(currentRecord, stillPending);
-          if (
-            currentRecord.zentriStatus !== "pending-ask" &&
-            currentRecord.zentriStatus !== "not-offered"
-          ) {
-            updateZentriStatusUi?.(currentRecord.zentriStatus);
-          }
-          if (stillPending && attempts < 60) {
+          const stillEnterprisePending = latest.enterprisePending === true;
+          const stillZentriPending = latest.zentriPending === true;
+          renderEnterpriseStatus(currentRecord, stillEnterprisePending);
+          updateZentriStatusUi?.(currentRecord.zentriStatus, stillZentriPending);
+          if ((stillEnterprisePending || stillZentriPending) && attempts < 60) {
             window.setTimeout(poll, 500);
           }
         })
@@ -188,8 +187,18 @@ async function initMismatchPage(): Promise<void> {
     zentriBody.textContent = MISMATCH_ZENTRI_PROMPT_BODY;
     zentriPayloadEl.textContent = JSON.stringify(resp.previewPayload, null, 2);
 
-    const showStatus = (status: LocalMismatchRecord["zentriStatus"]): void => {
+    const showStatus = (
+      status: LocalMismatchRecord["zentriStatus"],
+      pending = false,
+    ): void => {
       if (!resultEl) return;
+      if (status === "pending-ask") {
+        if (pending) {
+          resultEl.classList.remove("hidden");
+          resultEl.textContent = "Sending report to Zentri...";
+        }
+        return;
+      }
       resultEl.classList.remove("hidden");
       if (status === "sent") {
         resultEl.textContent = MISMATCH_ZENTRI_SENT_COPY;
@@ -197,10 +206,18 @@ async function initMismatchPage(): Promise<void> {
         resultEl.textContent = MISMATCH_ZENTRI_RATE_LIMITED_COPY;
       } else if (status === "declined") {
         resultEl.textContent = "Report kept locally only.";
+      } else if (status === "not-offered") {
+        resultEl.textContent =
+          "Reporting to Zentri is unavailable for this release. A local copy stays here.";
       } else if (status === "failed") {
         resultEl.textContent = "Could not send report. A local copy stays here.";
       }
-      if (status === "sent" || status === "rate-limited" || status === "declined") {
+      if (
+        status === "sent" ||
+        status === "rate-limited" ||
+        status === "declined" ||
+        status === "not-offered"
+      ) {
         if (sendBtn) sendBtn.disabled = true;
         if (declineBtn) declineBtn.disabled = true;
       } else if (status === "failed") {
@@ -210,8 +227,11 @@ async function initMismatchPage(): Promise<void> {
     };
     updateZentriStatusUi = showStatus;
 
-    if (record.zentriStatus !== "pending-ask" && record.zentriStatus !== "not-offered") {
-      showStatus(record.zentriStatus);
+    if (
+      record.zentriStatus !== "pending-ask" ||
+      resp.zentriPending === true
+    ) {
+      showStatus(record.zentriStatus, resp.zentriPending === true);
     }
 
     interface RespondZentriResult {
