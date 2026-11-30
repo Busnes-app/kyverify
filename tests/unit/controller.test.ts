@@ -5419,3 +5419,63 @@ test("Chrome clears a retained OK badge on navigation commit before fresh-worker
   await commitPromise;
   assert.equal(fake.badgeByTab.get(114), "");
 });
+
+test("Firefox closes filter with blocked stub and records mismatch if SHA-384 digest rejects", async () => {
+  const fx = await makeTestTrustFixture();
+  const goodHtml = utf8ToBytes("<!doctype html><html><body>ff-digest-reject</body></html>");
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      sequence: 42,
+      min_sequence: 39,
+      htmlBytes: goodHtml,
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  const fake = createFakeExtensionApi({ firefox: true });
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "firefox", majorVersion: "151" },
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  const origDigest = globalThis.crypto.subtle.digest.bind(globalThis.crypto.subtle);
+  globalThis.crypto.subtle.digest = (async (alg: AlgorithmIdentifier, data: BufferSource) => {
+    if (alg === "SHA-384") {
+      throw new Error("simulated-webcrypto-digest-failure");
+    }
+    return origDigest(alg, data);
+  }) as typeof globalThis.crypto.subtle.digest;
+
+  try {
+    await fake.triggerBeforeRequest({
+      requestId: "req-ff-digest-fail",
+      url: "https://drive.zentri.me/",
+      tabId: 115,
+      frameId: 0,
+      type: "main_frame",
+    });
+    const rec = fake.getFilterRecord("req-ff-digest-fail");
+    assert.ok(rec);
+    rec.filter.ondata?.({ data: toBufferSource(goodHtml) });
+    rec.filter.onstop?.();
+    await waitForFilterDone(rec);
+
+    assert.equal(rec.closed, true, "filter must close instead of stalling on digest error");
+    const written = bytesToUtf8(rec.chunks[0] ?? new Uint8Array(0));
+    assert.ok(written.includes("Blocked by Zentri Verify"));
+    assert.equal(written.includes("ff-digest-reject"), false);
+    assert.equal(fake.badgeByTab.get(115), "!");
+  } finally {
+    globalThis.crypto.subtle.digest = origDigest;
+  }
+});

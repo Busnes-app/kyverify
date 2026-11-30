@@ -176,132 +176,160 @@ export function installFirefoxVerifiers(params: {
         activeFilterRequestIds.delete(details.requestId);
         const headerSnapshot = headerReleasesByRequestId.get(details.requestId);
         headerReleasesByRequestId.delete(details.requestId);
-        if (!params.isInitReady()) {
-          try {
-            await params.waitForInit();
-          } catch {
-            filter.write(stubForResourceType(resourceType));
-            filter.close();
+
+        let filterClosed = false;
+        const closeWithBytes = (bytes: Uint8Array): void => {
+          if (filterClosed) {
             return;
           }
-        }
-
-        const docId = boundDocId;
-        if (details.url.length > MAX_VERIFIED_URL_LENGTH) {
-          filter.write(stubForResourceType(resourceType));
+          filterClosed = true;
+          filter.write(bytes);
           filter.close();
-          params.onMismatch({
-            tabId: details.tabId,
-            documentId: docId,
-            origin,
-            kind: "unlisted-path",
-            path: details.url,
-            reason: "request-url-exceeds-size-cap",
-          });
-          return;
-        }
-        if (overflow) {
-          filter.write(stubForResourceType(resourceType));
-          filter.close();
-          params.onMismatch({
-            tabId: details.tabId,
-            documentId: docId,
-            origin,
-            kind: "hash-mismatch",
-            path: details.url,
-            reason: "response-exceeds-size-cap",
-          });
-          return;
-        }
+        };
 
-        const combined = new Uint8Array(totalLength);
-        let offset = 0;
-        for (const c of chunks) {
-          combined.set(c, offset);
-          offset += c.byteLength;
-        }
+        try {
+          if (!params.isInitReady()) {
+            try {
+              await params.waitForInit();
+            } catch {
+              closeWithBytes(stubForResourceType(resourceType));
+              if (isMainFrame) {
+                params.onMainFrameRequestError?.({
+                  tabId: details.tabId,
+                  documentId: boundDocId,
+                  origin,
+                });
+              }
+              return;
+            }
+          }
 
-        // If onHeadersReceived already emitted a CSP header for this request,
-        // verify the response body strictly against the release set encoded in
-        // that header so a newly refreshed release is never released under an
-        // incompatible older CSP.
-        const candidateReleases =
-          headerSnapshot !== undefined ? headerSnapshot : params.getVerifiedReleases(origin);
-        const decision = await verifyFirefoxResponseBody({
-          resourceType,
-          rawUrl: details.url,
-          bodyBytes: combined,
-          acceptedManifests: candidateReleases.map((v) => v.manifest),
-        });
-
-        if (decision.allow) {
-          // Recheck rollback eligibility against the LIVE accepted release set
-          // after async SHA-384 hashing in case the shared floor advanced mid-hash.
-          const currentReleases = params.getVerifiedReleases(origin);
-          const stillAccepted = currentReleases.find(
-            (v) =>
-              v.manifest.app === decision.matchedManifest.app &&
-              v.manifest.channel === decision.matchedManifest.channel &&
-              v.manifest.sequence === decision.matchedManifest.sequence,
-          );
-          if (stillAccepted === undefined) {
-            filter.write(stubForResourceType(resourceType));
-            filter.close();
+          const docId = boundDocId;
+          if (details.url.length > MAX_VERIFIED_URL_LENGTH) {
+            closeWithBytes(stubForResourceType(resourceType));
             params.onMismatch({
               tabId: details.tabId,
               documentId: docId,
               origin,
-              kind: "rollback-below-floor",
-              path: decision.path,
-              observedHash: decision.observedHash,
-              reason: "release retired by rollback floor during response verification",
+              kind: "unlisted-path",
+              path: details.url,
+              reason: "request-url-exceeds-size-cap",
             });
             return;
           }
-          filter.write(combined);
-          filter.close();
-          if (resourceType === "main_frame") {
-            params.onMainFrameVerified({
+          if (overflow) {
+            closeWithBytes(stubForResourceType(resourceType));
+            params.onMismatch({
               tabId: details.tabId,
               documentId: docId,
               origin,
-              matchedRelease: stillAccepted,
+              kind: "hash-mismatch",
+              path: details.url,
+              reason: "response-exceeds-size-cap",
             });
+            return;
+          }
+
+          const combined = new Uint8Array(totalLength);
+          let offset = 0;
+          for (const c of chunks) {
+            combined.set(c, offset);
+            offset += c.byteLength;
+          }
+
+          // If onHeadersReceived already emitted a CSP header for this request,
+          // verify the response body strictly against the release set encoded in
+          // that header so a newly refreshed release is never released under an
+          // incompatible older CSP.
+          const candidateReleases =
+            headerSnapshot !== undefined ? headerSnapshot : params.getVerifiedReleases(origin);
+          const decision = await verifyFirefoxResponseBody({
+            resourceType,
+            rawUrl: details.url,
+            bodyBytes: combined,
+            acceptedManifests: candidateReleases.map((v) => v.manifest),
+          });
+
+          if (decision.allow) {
+            // Recheck rollback eligibility against the LIVE accepted release set
+            // after async SHA-384 hashing in case the shared floor advanced mid-hash.
+            const currentReleases = params.getVerifiedReleases(origin);
+            const stillAccepted = currentReleases.find(
+              (v) =>
+                v.manifest.app === decision.matchedManifest.app &&
+                v.manifest.channel === decision.matchedManifest.channel &&
+                v.manifest.sequence === decision.matchedManifest.sequence,
+            );
+            if (stillAccepted === undefined) {
+              closeWithBytes(stubForResourceType(resourceType));
+              params.onMismatch({
+                tabId: details.tabId,
+                documentId: docId,
+                origin,
+                kind: "rollback-below-floor",
+                path: decision.path,
+                observedHash: decision.observedHash,
+                reason: "release retired by rollback floor during response verification",
+              });
+              return;
+            }
+            closeWithBytes(combined);
+            if (resourceType === "main_frame") {
+              params.onMainFrameVerified({
+                tabId: details.tabId,
+                documentId: docId,
+                origin,
+                matchedRelease: stillAccepted,
+              });
+            } else {
+              params.onSubresourceVerified?.({
+                tabId: details.tabId,
+                documentId: docId,
+                origin,
+                matchedRelease: stillAccepted,
+              });
+            }
           } else {
-            params.onSubresourceVerified?.({
+            closeWithBytes(decision.stubBytes);
+            const payload: {
+              tabId: number;
+              documentId: string;
+              origin: string;
+              kind: MismatchKind;
+              path: string;
+              expectedHash?: string;
+              observedHash?: string;
+              reason: string;
+            } = {
               tabId: details.tabId,
               documentId: docId,
               origin,
-              matchedRelease: stillAccepted,
-            });
+              kind: decision.kind,
+              path: decision.path,
+              reason: decision.reason,
+            };
+            if (decision.expectedHash !== undefined) {
+              payload.expectedHash = decision.expectedHash;
+            }
+            if (decision.observedHash !== undefined) {
+              payload.observedHash = decision.observedHash;
+            }
+            params.onMismatch(payload);
           }
-        } else {
-          filter.write(decision.stubBytes);
-          filter.close();
-          const payload: {
-            tabId: number;
-            documentId: string;
-            origin: string;
-            kind: MismatchKind;
-            path: string;
-            expectedHash?: string;
-            observedHash?: string;
-            reason: string;
-          } = {
+        } catch {
+          try {
+            closeWithBytes(stubForResourceType(resourceType));
+          } catch {
+            // Filter may already be closed or disconnected.
+          }
+          params.onMismatch({
             tabId: details.tabId,
-            documentId: docId,
+            documentId: boundDocId,
             origin,
-            kind: decision.kind,
-            path: decision.path,
-            reason: decision.reason,
-          };
-          if (decision.expectedHash !== undefined) {
-            payload.expectedHash = decision.expectedHash;
-          }
-          if (decision.observedHash !== undefined) {
-            payload.observedHash = decision.observedHash;
-          }
-          params.onMismatch(payload);
+            kind: "hash-mismatch",
+            path: details.url,
+            reason: "response-verification-error",
+          });
         }
       })();
     };
