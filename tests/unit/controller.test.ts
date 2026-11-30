@@ -4009,3 +4009,208 @@ test("serialized mismatch persistence preserves all records even when an earlier
   const paths = persistedState.mismatchRecords.map((r) => r.resources[0]?.path).sort();
   assert.deepEqual(paths, ["/serial-a.js", "/serial-b.js"]);
 });
+
+test("channel change with equal-numbered beta and stable releases keeps in-flight document unverified until reload", async () => {
+  const fx = await makeTestTrustFixture();
+  const envBeta = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      app: "kydrive-web",
+      channel: "beta",
+      version: "2026.12.42-beta",
+      sequence: 42,
+      min_sequence: 39,
+      scriptBytes: utf8ToBytes("console.log('beta-42');"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const envStable = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      app: "kydrive-web",
+      channel: "stable",
+      version: "2026.12.42",
+      sequence: 42,
+      min_sequence: 39,
+      scriptBytes: utf8ToBytes("console.log('stable-42');"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let clockMs = 1_700_000_000_000;
+  let selfHostChannel: "beta" | "stable" = "beta";
+  let holdBetaRefresh = false;
+  let markBetaRefreshStarted!: () => void;
+  const betaRefreshStarted = new Promise<void>((r) => {
+    markBetaRefreshStarted = r;
+  });
+  let releaseBetaRefresh!: () => void;
+  const betaRefreshGate = new Promise<void>((r) => {
+    releaseBetaRefresh = r;
+  });
+
+  const fake = createFakeExtensionApi({ firefox: false });
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    nowMs: () => clockMs,
+    fetchFn: async (url) => {
+      if (url.includes("/beta.json")) {
+        if (holdBetaRefresh) {
+          holdBetaRefresh = false;
+          markBetaRefreshStarted();
+          await betaRefreshGate;
+        }
+        return new Response(JSON.stringify(envBeta), { status: 200 });
+      }
+      if (url.startsWith("https://drive.chanrace.example/")) {
+        return new Response(
+          JSON.stringify(selfHostChannel === "beta" ? envBeta : envStable),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/stable.json")) {
+        return new Response(JSON.stringify(envStable), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  // Case A: channel switches beta -> stable BETWEEN onHeadersReceived and onCommitted,
+  // with both channels serving equal sequence 42.
+  selfHostChannel = "beta";
+  await controller.handleMessage(
+    {
+      type: "kyverify:ui:enrol-origin",
+      origin: "https://drive.chanrace.example",
+      app: "kydrive-web",
+      channel: "beta",
+    },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  );
+
+  await fake.triggerBeforeRequest({
+    requestId: "req-chanrace-a",
+    url: "https://drive.chanrace.example/",
+    tabId: 101,
+    frameId: 0,
+    type: "main_frame",
+  });
+  await fake.triggerHeadersReceived({
+    requestId: "req-chanrace-a",
+    url: "https://drive.chanrace.example/",
+    tabId: 101,
+    frameId: 0,
+    type: "main_frame",
+  });
+
+  // Switch to stable (also sequence 42) BEFORE commit runs!
+  selfHostChannel = "stable";
+  await controller.handleMessage(
+    {
+      type: "kyverify:ui:enrol-origin",
+      origin: "https://drive.chanrace.example",
+      app: "kydrive-web",
+      channel: "stable",
+    },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  );
+
+  await controller.handleMainFrameCommit({
+    tabId: 101,
+    frameId: 0,
+    url: "https://drive.chanrace.example/",
+    documentId: "doc-chanrace-precommit",
+  });
+
+  const helloPreCommit = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.chanrace.example",
+      url: "https://drive.chanrace.example/",
+      frameId: 0,
+      documentId: "doc-chanrace-precommit",
+      tab: { id: 101, url: "https://drive.chanrace.example/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(helloPreCommit.verified, false, "beta-loaded doc must not verify as stable");
+  assert.equal(fake.badgeByTab.get(101), "");
+
+  // Case B: channel switches beta -> stable WHILE handleMainFrameCommit awaits maybeRefreshOrigin.
+  selfHostChannel = "beta";
+  await controller.handleMessage(
+    {
+      type: "kyverify:ui:enrol-origin",
+      origin: "https://drive.chanrace.example",
+      app: "kydrive-web",
+      channel: "beta",
+    },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  );
+
+  clockMs += MANIFEST_REFRESH_INTERVAL_MS + 1000;
+  holdBetaRefresh = true;
+  const midCommitPromise = navigateChrome(fake, controller, {
+    tabId: 102,
+    frameId: 0,
+    url: "https://drive.chanrace.example/",
+    documentId: "doc-chanrace-midcommit",
+  });
+  await betaRefreshStarted;
+
+  // Switch to stable (sequence 42) while beta commit is still suspended in maybeRefreshOrigin!
+  selfHostChannel = "stable";
+  await controller.handleMessage(
+    {
+      type: "kyverify:ui:enrol-origin",
+      origin: "https://drive.chanrace.example",
+      app: "kydrive-web",
+      channel: "stable",
+    },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  );
+
+  releaseBetaRefresh();
+  await midCommitPromise;
+
+  const helloMidCommit = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.chanrace.example",
+      url: "https://drive.chanrace.example/",
+      frameId: 0,
+      documentId: "doc-chanrace-midcommit",
+      tab: { id: 102, url: "https://drive.chanrace.example/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(helloMidCommit.verified, false, "mid-commit channel switch must stay unverified");
+  assert.equal(fake.badgeByTab.get(102), "");
+
+  // Reloading after the switch under stable DNR verifies cleanly as stable.
+  await navigateChrome(fake, controller, {
+    tabId: 102,
+    frameId: 0,
+    url: "https://drive.chanrace.example/",
+    documentId: "doc-chanrace-stable-reload",
+  });
+  const helloReload = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.chanrace.example",
+      url: "https://drive.chanrace.example/",
+      frameId: 0,
+      documentId: "doc-chanrace-stable-reload",
+      tab: { id: 102, url: "https://drive.chanrace.example/" },
+    },
+  )) as { readonly verified: boolean; readonly status?: { readonly channel: string } };
+  assert.equal(helloReload.verified, true);
+  assert.equal(helloReload.status?.channel, "stable");
+  assert.equal(fake.badgeByTab.get(102), "OK");
+});

@@ -9,7 +9,12 @@ import type { EnrolledOrigin, KyAppId, ReleaseChannel } from "../config/origins.
 import type { MismatchKind } from "./report.js";
 
 export type DocumentVerdictState =
-  | { readonly kind: "unknown"; readonly origin: string; readonly app: KyAppId }
+  | {
+      readonly kind: "unknown";
+      readonly origin: string;
+      readonly app: KyAppId;
+      readonly channel?: ReleaseChannel;
+    }
   | {
       readonly kind: "verified";
       readonly origin: string;
@@ -72,12 +77,22 @@ export class DocumentVerdictStore {
    * Reset a tab's active document on navigation commit so a prior verdict
    * can NEVER carry over to a new navigation.
    */
-  resetForNavigation(key: DocumentKey, origin: string, app: KyAppId): void {
+  resetForNavigation(
+    key: DocumentKey,
+    origin: string,
+    app: KyAppId,
+    channel?: ReleaseChannel,
+  ): void {
     const prevDocId = this.activeDocByTab.get(key.tabId);
     if (prevDocId !== undefined && prevDocId !== key.documentId) {
       this.byDoc.delete(formatDocumentKey({ tabId: key.tabId, documentId: prevDocId }));
     }
-    this.setVerdict(key, { kind: "unknown", origin, app });
+    this.setVerdict(
+      key,
+      channel !== undefined
+        ? { kind: "unknown", origin, app, channel }
+        : { kind: "unknown", origin, app },
+    );
   }
 
   getVerdict(key: DocumentKey): DocumentVerdictState | null {
@@ -164,9 +179,12 @@ export class DocumentVerdictStore {
     for (const [fullKey, state] of this.byDoc.entries()) {
       const enrolled = enrolledOrigins.get(state.origin);
       const channelMismatch =
-        (state.kind === "verified" || state.kind === "outdated-release") &&
         enrolled !== undefined &&
-        state.channel !== enrolled.channel;
+        ((state.kind === "verified" || state.kind === "outdated-release")
+          ? state.channel !== enrolled.channel
+          : state.kind === "unknown" &&
+            state.channel !== undefined &&
+            state.channel !== enrolled.channel);
       if (enrolled === undefined || state.app !== enrolled.app || channelMismatch) {
         this.byDoc.delete(fullKey);
         const colonIdx = fullKey.indexOf(":");

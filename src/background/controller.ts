@@ -116,12 +116,16 @@ export interface ControllerOptions {
 
 interface InstalledOriginPolicy {
   readonly generation: number;
+  readonly app: KyAppId;
+  readonly channel: ReleaseChannel;
   readonly permittedSequences: readonly number[];
 }
 
 interface PendingMainFramePolicy {
   readonly origin: string;
   readonly requestId: string;
+  readonly app: KyAppId | null;
+  readonly channel: ReleaseChannel | null;
   readonly startGeneration: number;
   readonly startPermittedSequences: readonly number[];
   headersReceived: boolean;
@@ -178,11 +182,22 @@ export class KyVerifyController {
   private pendingMainFramePolicyByTab = new Map<number, PendingMainFramePolicy>();
   private inFlightFirefoxMainFrameByTab = new Map<
     number,
-    { readonly documentId: string; readonly origin: string; readonly app: KyAppId }
+    {
+      readonly documentId: string;
+      readonly origin: string;
+      readonly app: KyAppId;
+      readonly channel: ReleaseChannel;
+    }
   >();
   private pendingFirefoxCommitByTab = new Map<
     number,
-    { readonly documentId: string; readonly origin: string; readonly app: KyAppId; committed: boolean }
+    {
+      readonly documentId: string;
+      readonly origin: string;
+      readonly app: KyAppId;
+      readonly channel: ReleaseChannel;
+      committed: boolean;
+    }
   >();
   private firefoxUsedSequencesByTab = new Map<
     number,
@@ -328,10 +343,12 @@ export class KyVerifyController {
           this.dnrGeneration += 1;
           const generation = this.dnrGeneration;
           const nextInstalled = new Map<string, InstalledOriginPolicy>();
-          for (const [origin, seqs] of installed.permittedSequencesByOrigin.entries()) {
+          for (const [origin, entry] of installed.byOrigin.entries()) {
             nextInstalled.set(origin, {
               generation,
-              permittedSequences: seqs,
+              app: entry.app,
+              channel: entry.channel,
+              permittedSequences: entry.permittedSequences,
             });
           }
           this.installedDnrByOrigin = nextInstalled;
@@ -944,11 +961,13 @@ export class KyVerifyController {
           documentId: info.documentId,
           origin: info.origin,
           app: enrolled.app,
+          channel: enrolled.channel,
         });
         this.pendingFirefoxCommitByTab.set(info.tabId, {
           documentId: info.documentId,
           origin: info.origin,
           app: enrolled.app,
+          channel: enrolled.channel,
           committed: false,
         });
         this.firefoxUsedSequencesByTab.set(info.tabId, {
@@ -960,6 +979,7 @@ export class KyVerifyController {
           { tabId: info.tabId, documentId: info.documentId },
           info.origin,
           enrolled.app,
+          enrolled.channel,
         );
         // Kick off a bounded background refresh if the manifest TTL expired.
         void this.maybeRefreshOrigin(enrolled);
@@ -1021,9 +1041,21 @@ export class KyVerifyController {
         });
         const allUsedSeqs = [...seqSet].sort((a, b) => b - a);
 
+        const currentEnrolled = this.enrolledOrigins.get(info.origin);
+        if (
+          currentEnrolled === undefined ||
+          currentEnrolled.app !== info.matchedRelease.manifest.app ||
+          currentEnrolled.channel !== info.matchedRelease.manifest.channel
+        ) {
+          return;
+        }
         const fk = floorKey(info.matchedRelease.manifest.app, info.matchedRelease.manifest.channel);
         const liveFloor = this.floors[fk] ?? 0;
-        const liveAccepted = this.verifiedByOrigin.get(info.origin) ?? [];
+        const liveAccepted = (this.verifiedByOrigin.get(info.origin) ?? []).filter(
+          (r) =>
+            r.manifest.app === info.matchedRelease.manifest.app &&
+            r.manifest.channel === info.matchedRelease.manifest.channel,
+        );
         const liveAcceptedSeqs = new Set(liveAccepted.map((r) => r.manifest.sequence));
         if (allUsedSeqs.some((seq) => seq < liveFloor || !liveAcceptedSeqs.has(seq))) {
           return;
@@ -1063,9 +1095,21 @@ export class KyVerifyController {
         if (existing?.kind !== "verified" || existing.origin !== info.origin) {
           return;
         }
+        const currentEnrolled = this.enrolledOrigins.get(info.origin);
+        if (
+          currentEnrolled === undefined ||
+          currentEnrolled.app !== existing.app ||
+          currentEnrolled.channel !== existing.channel ||
+          info.matchedRelease.manifest.app !== existing.app ||
+          info.matchedRelease.manifest.channel !== existing.channel
+        ) {
+          return;
+        }
         const fk = floorKey(existing.app, existing.channel);
         const liveFloor = this.floors[fk] ?? 0;
-        const liveAccepted = this.verifiedByOrigin.get(info.origin) ?? [];
+        const liveAccepted = (this.verifiedByOrigin.get(info.origin) ?? []).filter(
+          (r) => r.manifest.app === existing.app && r.manifest.channel === existing.channel,
+        );
         const liveAcceptedSeqs = new Set(liveAccepted.map((r) => r.manifest.sequence));
         if (seq < liveFloor || !liveAcceptedSeqs.has(seq)) {
           const outdated: DocumentVerdictState = {
@@ -1152,6 +1196,8 @@ export class KyVerifyController {
       this.pendingMainFramePolicyByTab.set(details.tabId, {
         origin,
         requestId: details.requestId,
+        app: null,
+        channel: null,
         startGeneration: 0,
         startPermittedSequences: [],
         headersReceived: false,
@@ -1164,6 +1210,8 @@ export class KyVerifyController {
     this.pendingMainFramePolicyByTab.set(details.tabId, {
       origin,
       requestId: details.requestId,
+      app: installed.app,
+      channel: installed.channel,
       startGeneration: installed.generation,
       startPermittedSequences: [...installed.permittedSequences],
       headersReceived: false,
@@ -1190,6 +1238,8 @@ export class KyVerifyController {
       this.pendingMainFramePolicyByTab.set(details.tabId, {
         origin,
         requestId: details.requestId,
+        app: null,
+        channel: null,
         startGeneration: 0,
         startPermittedSequences: [],
         headersReceived: true,
@@ -1204,7 +1254,12 @@ export class KyVerifyController {
       existing.requestId === details.requestId &&
       existing.origin === origin
     ) {
-      if (existing.uncertain || existing.startGeneration !== installed.generation) {
+      if (
+        existing.uncertain ||
+        existing.startGeneration !== installed.generation ||
+        existing.app !== installed.app ||
+        existing.channel !== installed.channel
+      ) {
         existing.uncertain = true;
         existing.headersReceived = true;
         existing.headersGeneration = null;
@@ -1221,6 +1276,8 @@ export class KyVerifyController {
     this.pendingMainFramePolicyByTab.set(details.tabId, {
       origin,
       requestId: details.requestId,
+      app: null,
+      channel: null,
       startGeneration: 0,
       startPermittedSequences: [],
       headersReceived: true,
@@ -1280,13 +1337,17 @@ export class KyVerifyController {
         !pendingCommit.committed &&
         pendingCommit.origin === origin &&
         pendingCommit.app === enrolled.app &&
+        pendingCommit.channel === enrolled.channel &&
         activeDocId === pendingCommit.documentId &&
         docIdCompatible &&
         existing !== null &&
         existing.origin === origin &&
         existing.app === enrolled.app
       ) {
-        if (existing.kind === "verified" || existing.kind === "mismatch") {
+        if (
+          (existing.kind === "verified" && existing.channel === enrolled.channel) ||
+          existing.kind === "mismatch"
+        ) {
           pendingCommit.committed = true;
           await updateTabBadge(this.api, details.tabId, existing);
           return;
@@ -1297,7 +1358,8 @@ export class KyVerifyController {
           inFlight !== undefined &&
           inFlight.documentId === pendingCommit.documentId &&
           inFlight.origin === origin &&
-          inFlight.app === enrolled.app
+          inFlight.app === enrolled.app &&
+          inFlight.channel === enrolled.channel
         ) {
           pendingCommit.committed = true;
           await updateTabBadge(this.api, details.tabId, null);
@@ -1313,13 +1375,19 @@ export class KyVerifyController {
         { tabId: details.tabId, documentId: fallbackDocId },
         origin,
         enrolled.app,
+        enrolled.channel,
       );
       await updateTabBadge(this.api, details.tabId, null);
       return;
     }
 
     const docId = this.nextDocId(details.tabId, details.documentId);
-    this.verdicts.resetForNavigation({ tabId: details.tabId, documentId: docId }, origin, enrolled.app);
+    this.verdicts.resetForNavigation(
+      { tabId: details.tabId, documentId: docId },
+      origin,
+      enrolled.app,
+      enrolled.channel,
+    );
 
     if (details.url.length > MAX_VERIFIED_URL_LENGTH) {
       await this.recordMismatch({
@@ -1334,13 +1402,16 @@ export class KyVerifyController {
     }
 
     // Resolve the exact DNR permitted release sequences active when this
-    // document loaded. Withhold verification whenever loading policy was absent,
-    // unobserved, or uncertain due to startup or concurrent rule mutation.
+    // document loaded, bound to its exact enrolled app and channel. Withhold
+    // verification whenever loading policy was absent, unobserved, uncertain,
+    // or belonged to a different app/channel.
     let loadingPermittedSequences: readonly number[] | null = null;
     if (
       wasReadyBeforeCommit &&
       observedPolicy !== undefined &&
       observedPolicy.origin === origin &&
+      observedPolicy.app === enrolled.app &&
+      observedPolicy.channel === enrolled.channel &&
       !observedPolicy.uncertain &&
       observedPolicy.startGeneration > 0
     ) {
@@ -1361,10 +1432,19 @@ export class KyVerifyController {
     // and synchronize DNR rules before evaluating the committed document.
     await this.maybeRefreshOrigin(enrolled);
 
-    // Re-check document state after awaiting refresh: if another navigation
-    // replaced this document, or if a SW/CSP/unlisted-path mismatch was recorded
-    // while refresh was in flight, preserve that state and never overwrite it.
+    // Re-check document state AND current enrollment after awaiting refresh:
+    // if another navigation replaced this document, if enrollment changed
+    // app/channel mid-commit, or if a mismatch was recorded in flight, stop.
     if (this.verdicts.getActiveDocumentId(details.tabId) !== docId) {
+      return;
+    }
+    const currentEnrolled = this.enrolledOrigins.get(origin);
+    if (
+      currentEnrolled === undefined ||
+      currentEnrolled.app !== enrolled.app ||
+      currentEnrolled.channel !== enrolled.channel
+    ) {
+      await updateTabBadge(this.api, details.tabId, null);
       return;
     }
     const currentVerdict = this.verdicts.getVerdict({ tabId: details.tabId, documentId: docId });
@@ -1407,7 +1487,10 @@ export class KyVerifyController {
     // If loading policy was absent/unobserved/uncertain, or if a refresh retired
     // ANY release that this document's CSP still permits, withhold verification
     // until the user reloads under the updated DNR policy.
-    const currentAcceptedSeqSet = new Set(accepted.map((a) => a.manifest.sequence));
+    const matchingAccepted = accepted.filter(
+      (a) => a.manifest.app === enrolled.app && a.manifest.channel === enrolled.channel,
+    );
+    const currentAcceptedSeqSet = new Set(matchingAccepted.map((a) => a.manifest.sequence));
     const currentFloor = this.floors[floorKey(enrolled.app, enrolled.channel)] ?? 0;
 
     if (
@@ -1421,9 +1504,11 @@ export class KyVerifyController {
 
     // Derive document path eligibility and displayed release metadata strictly
     // from the releases permitted by this document's own loading DNR policy
-    // (never attribute a newly refreshed release that was not permitted at load).
+    // matching its enrolled app/channel.
     const loadingPermittedSet = new Set(loadingPermittedSequences);
-    const loadingAccepted = accepted.filter((a) => loadingPermittedSet.has(a.manifest.sequence));
+    const loadingAccepted = matchingAccepted.filter((a) =>
+      loadingPermittedSet.has(a.manifest.sequence),
+    );
 
     const docPath = sanitizeResourcePath(details.url);
     const pathAllowed = isPathListedInManifests(
@@ -1663,6 +1748,7 @@ export class KyVerifyController {
               { tabId: ctx.tabId, documentId: resetDocId },
               ctx.senderOrigin,
               enrolled.app,
+              enrolled.channel,
             );
             await updateTabBadge(this.api, ctx.tabId, null);
           }

@@ -81,8 +81,14 @@ export function buildDnrRulesForOrigins(params: {
   return rules;
 }
 
+export interface InstalledOriginDnrEntry {
+  readonly app: EnrolledOrigin["app"];
+  readonly channel: EnrolledOrigin["channel"];
+  readonly permittedSequences: readonly number[];
+}
+
 export interface InstalledDnrSnapshot {
-  readonly permittedSequencesByOrigin: ReadonlyMap<string, readonly number[]>;
+  readonly byOrigin: ReadonlyMap<string, InstalledOriginDnrEntry>;
 }
 
 export async function syncDnrRules(params: {
@@ -95,7 +101,7 @@ export async function syncDnrRules(params: {
   // to updateDynamicRules, even if caller state mutates while awaiting.
   const snapshotOrigins = new Map<string, EnrolledOrigin>(params.enrolledOrigins);
   const snapshotVerified = new Map<string, readonly VerifiedRelease[]>();
-  const permittedSequencesByOrigin = new Map<string, readonly number[]>();
+  const byOrigin = new Map<string, InstalledOriginDnrEntry>();
 
   for (const [origin, enrolled] of snapshotOrigins.entries()) {
     const releases = (params.verifiedByOrigin.get(origin) ?? []).filter(
@@ -103,12 +109,16 @@ export async function syncDnrRules(params: {
     );
     snapshotVerified.set(origin, releases);
     const uniqueSeqs = [...new Set(releases.map((r) => r.manifest.sequence))].sort((a, b) => b - a);
-    permittedSequencesByOrigin.set(origin, uniqueSeqs);
+    byOrigin.set(origin, {
+      app: enrolled.app,
+      channel: enrolled.channel,
+      permittedSequences: uniqueSeqs,
+    });
   }
 
   const dnr = params.api.declarativeNetRequest;
   if (dnr === undefined) {
-    return { permittedSequencesByOrigin };
+    return { byOrigin };
   }
 
   const existing = await dnr.getDynamicRules();
@@ -123,5 +133,5 @@ export async function syncDnrRules(params: {
     addRules,
   });
 
-  return { permittedSequencesByOrigin };
+  return { byOrigin };
 }
