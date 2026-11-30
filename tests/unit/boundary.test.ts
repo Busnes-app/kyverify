@@ -24,6 +24,7 @@ test("boundary rejects sub-frames, wrong origin, wrong sender.id, unverified/red
       version: "2026.12.1",
       channel: "stable",
       sequence: 42,
+      permittedSequences: [42],
       commit: "0123456789abcdef0123456789abcdef01234567",
       officialKyRelease: true,
     },

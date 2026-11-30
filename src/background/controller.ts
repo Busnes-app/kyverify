@@ -315,14 +315,14 @@ export class KyVerifyController {
 
   private async refreshOrigin(enrolled: EnrolledOrigin): Promise<boolean> {
     const key = floorKey(enrolled.app, enrolled.channel);
-    const prevFloor = this.floors[key] ?? 0;
+    const startFloor = this.floors[key] ?? 0;
     const prevAccepted = this.verifiedByOrigin.get(enrolled.origin) ?? [];
     const prevSeqs = prevAccepted.map((v) => v.manifest.sequence).join(",");
 
     const result = await fetchAndVerifyReleasesForOrigin({
       enrolled,
       trustAnchors: this.trustAnchors,
-      currentFloor: prevFloor,
+      currentFloor: startFloor,
       currentHighestSeen: this.highestSeen[key] ?? 0,
       cachedEnvelopes: this.cachedEnvelopes[key] ?? [],
       feedBaseUrl: this.feedBaseUrl,
@@ -330,13 +330,36 @@ export class KyVerifyController {
     });
 
     this.lastRefreshByOrigin.set(enrolled.origin, this.nowMs());
-    const nextFloor = Math.max(prevFloor, result.updatedFloor);
+
+    // Re-read the LIVE shared floor after awaiting network fetch so a stale
+    // concurrent sibling refresh can NEVER lower the floor or restore retired
+    // releases into verifiedByOrigin or cachedEnvelopes.
+    const liveFloor = this.floors[key] ?? 0;
+    const nextFloor = Math.max(liveFloor, result.updatedFloor);
     this.floors[key] = nextFloor;
     this.highestSeen[key] = Math.max(this.highestSeen[key] ?? 0, result.highestSeenSequence);
-    this.verifiedByOrigin.set(enrolled.origin, result.accepted);
-    if (result.acceptedEnvelopes.length > 0) {
-      this.cachedEnvelopes[key] = result.acceptedEnvelopes;
+
+    // Refilter fetched releases & envelopes against the live monotonic floor.
+    const keptAccepted = result.accepted.filter((v) => v.manifest.sequence >= nextFloor);
+    const retiredDuringFetch = result.accepted.filter((v) => v.manifest.sequence < nextFloor);
+
+    this.verifiedByOrigin.set(enrolled.origin, keptAccepted);
+
+    // Merge cached envelopes conservatively: union existing + new, strictly >= nextFloor.
+    const mergedEnvelopes = new Map<number, SignedReleaseEnvelope>();
+    for (const env of this.cachedEnvelopes[key] ?? []) {
+      if (env.manifest.sequence >= nextFloor) {
+        mergedEnvelopes.set(env.manifest.sequence, env);
+      }
     }
+    for (const env of result.acceptedEnvelopes) {
+      if (env.manifest.sequence >= nextFloor) {
+        mergedEnvelopes.set(env.manifest.sequence, env);
+      }
+    }
+    this.cachedEnvelopes[key] = [...mergedEnvelopes.values()].sort(
+      (a, b) => b.manifest.sequence - a.manifest.sequence,
+    );
 
     const rollbackFailure = result.failures.find((f) => f.kind === "rollback-below-floor");
     const firstFailure = result.failures[0];
@@ -344,19 +367,25 @@ export class KyVerifyController {
       accepted: readonly VerifiedRelease[];
       outdatedFloor?: { readonly sequence: number; readonly effectiveFloor: number };
       lastFailure?: { readonly kind: MismatchKind; readonly reason: string };
-    } = { accepted: result.accepted };
+    } = { accepted: keptAccepted };
 
-    if (
-      result.accepted.length === 0 &&
+    if (keptAccepted.length === 0 && retiredDuringFetch.length > 0) {
+      const maxRetired = Math.max(...retiredDuringFetch.map((v) => v.manifest.sequence));
+      summary.outdatedFloor = {
+        sequence: maxRetired,
+        effectiveFloor: nextFloor,
+      };
+    } else if (
+      keptAccepted.length === 0 &&
       rollbackFailure !== undefined &&
       rollbackFailure.sequence !== undefined &&
       rollbackFailure.effectiveFloor !== undefined
     ) {
       summary.outdatedFloor = {
         sequence: rollbackFailure.sequence,
-        effectiveFloor: rollbackFailure.effectiveFloor,
+        effectiveFloor: Math.max(nextFloor, rollbackFailure.effectiveFloor),
       };
-    } else if (result.accepted.length === 0) {
+    } else if (keptAccepted.length === 0) {
       summary.lastFailure =
         firstFailure !== undefined
           ? { kind: firstFailure.kind as MismatchKind, reason: firstFailure.reason }
@@ -365,11 +394,11 @@ export class KyVerifyController {
 
     this.summaryByOrigin.set(enrolled.origin, summary);
 
-    // If the shared (app, channel) rollback floor rose, invalidate obsolete
-    // releases, summaries, cached envelopes, and open verdicts on ALL origins
-    // sharing that app and channel.
+    // If the shared (app, channel) rollback floor rose above liveFloor, invalidate
+    // obsolete releases, summaries, cached envelopes, and open verdicts on ALL
+    // origins sharing that app and channel.
     let siblingInvalidated = false;
-    if (nextFloor > prevFloor) {
+    if (nextFloor > liveFloor) {
       siblingInvalidated = await this.propagateFloorAdvance(
         enrolled.app,
         enrolled.channel,
@@ -654,11 +683,24 @@ export class KyVerifyController {
         });
       },
       onMainFrameVerified: (info) => {
+        if (this.verdicts.getActiveDocumentId(info.tabId) !== info.documentId) {
+          return;
+        }
         const existing = this.verdicts.getVerdict({
           tabId: info.tabId,
           documentId: info.documentId,
         });
         if (existing?.kind === "mismatch") {
+          return;
+        }
+        // Re-verify against current rollback floor and live accepted set before publishing.
+        const fk = floorKey(info.matchedRelease.manifest.app, info.matchedRelease.manifest.channel);
+        const liveFloor = this.floors[fk] ?? 0;
+        const liveAccepted = this.verifiedByOrigin.get(info.origin) ?? [];
+        const stillLive = liveAccepted.some(
+          (v) => v.manifest.sequence === info.matchedRelease.manifest.sequence,
+        );
+        if (info.matchedRelease.manifest.sequence < liveFloor || !stillLive) {
           return;
         }
         const v: DocumentVerdictState = {
@@ -668,6 +710,7 @@ export class KyVerifyController {
           version: info.matchedRelease.manifest.version,
           channel: info.matchedRelease.manifest.channel,
           sequence: info.matchedRelease.manifest.sequence,
+          permittedSequences: [info.matchedRelease.manifest.sequence],
           commit: info.matchedRelease.manifest.source.commit,
           officialKyRelease: info.matchedRelease.officialKyRelease,
         };
@@ -781,7 +824,7 @@ export class KyVerifyController {
 
     // Chrome / Edge: refresh manifests if cooldown expired (or none accepted yet)
     // and synchronize DNR rules before evaluating the committed document.
-    const refreshedChanged = await this.maybeRefreshOrigin(enrolled);
+    await this.maybeRefreshOrigin(enrolled);
 
     // Re-check document state after awaiting refresh: if another navigation
     // replaced this document, or if a SW/CSP/unlisted-path mismatch was recorded
@@ -824,17 +867,25 @@ export class KyVerifyController {
       return;
     }
 
-    // If this document loaded before any of the currently accepted releases were
-    // enforced in DNR (for example under LOCKDOWN_CSP, or under an older release
-    // now invalidated by a raised floor), keep it unverified until reloaded under
-    // the newly installed DNR rules.
-    const prevEnforcedSet = new Set(
-      enforcedBeforeCommit.length > 0 ? enforcedBeforeCommit.split(",") : [],
-    );
-    const hasOverlapWithEnforced = accepted.some((a) =>
-      prevEnforcedSet.has(String(a.manifest.sequence)),
-    );
-    if (refreshedChanged && !hasOverlapWithEnforced) {
+    // Verify EVERY sequence permitted by the DNR policy that was active when
+    // this document loaded is still accepted and >= the current rollback floor.
+    // If no verified DNR policy was active before load, or if a refresh retired
+    // ANY release that this document's CSP still permits, withhold verification
+    // until the user reloads under the updated DNR policy.
+    const prevEnforcedSeqs =
+      enforcedBeforeCommit.length > 0
+        ? enforcedBeforeCommit
+            .split(",")
+            .map((s) => Number.parseInt(s, 10))
+            .filter((n) => Number.isSafeInteger(n) && n > 0)
+        : [];
+    const currentAcceptedSeqSet = new Set(accepted.map((a) => a.manifest.sequence));
+    const currentFloor = this.floors[floorKey(enrolled.app, enrolled.channel)] ?? 0;
+
+    if (
+      prevEnforcedSeqs.length === 0 ||
+      prevEnforcedSeqs.some((seq) => seq < currentFloor || !currentAcceptedSeqSet.has(seq))
+    ) {
       await updateTabBadge(this.api, details.tabId, null);
       return;
     }
@@ -868,6 +919,7 @@ export class KyVerifyController {
       version: primary.manifest.version,
       channel: primary.manifest.channel,
       sequence: primary.manifest.sequence,
+      permittedSequences: prevEnforcedSeqs,
       commit: primary.manifest.source.commit,
       officialKyRelease: primary.officialKyRelease,
     };

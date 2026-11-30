@@ -1111,3 +1111,358 @@ test("mismatch record is persisted before notification fires so clicking mid-del
   assert.equal(afterDelivery.record?.id, notifiedRecordId);
   assert.equal(afterDelivery.record?.enterpriseSent, true);
 });
+
+test("out-of-order concurrent sibling refreshes never lower the shared floor or restore retired releases", async () => {
+  const fx = await makeTestTrustFixture();
+  const envOld = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      version: "2026.12.0",
+      sequence: 40,
+      min_sequence: 35,
+      scriptBytes: utf8ToBytes("console.log('old-40');"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const envNew = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      version: "2026.12.5",
+      sequence: 45,
+      min_sequence: 43,
+      scriptBytes: utf8ToBytes("console.log('new-45');"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let holdCorpRefresh = false;
+  let releaseCorpRefresh!: () => void;
+  const corpGate = new Promise<void>((r) => {
+    releaseCorpRefresh = r;
+  });
+  let hostedServesNew = false;
+
+  const fake = createFakeExtensionApi({
+    firefox: false,
+    managedData: {
+      origins: [{ origin: "https://drive.corp.example", app: "kydrive-web", channel: "stable" }],
+    },
+  });
+
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url.startsWith("https://drive.corp.example/.well-known/kyverify/")) {
+        if (holdCorpRefresh) {
+          await corpGate;
+        }
+        return new Response(JSON.stringify(envOld), { status: 200 });
+      }
+      if (url.startsWith("https://drive.zentri.me/.well-known/kyverify/")) {
+        return new Response(JSON.stringify(hostedServesNew ? envNew : envOld), { status: 200 });
+      }
+      if (url.includes("/releases/kydrive-web/stable.json")) {
+        if (holdCorpRefresh && !hostedServesNew) {
+          // Simulate corp seeing stale feed before hosted sees new feed.
+          await corpGate;
+          return new Response(JSON.stringify(envOld), { status: 200 });
+        }
+        return new Response(JSON.stringify(hostedServesNew ? envNew : envOld), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  await controller.init();
+
+  // Start corp refresh while it sees old release #40 (paused at corpGate).
+  holdCorpRefresh = true;
+  const staleCorpRefresh = controller.maybeRefreshOrigin(
+    {
+      origin: "https://drive.corp.example",
+      app: "kydrive-web",
+      channel: "stable",
+      source: "managed",
+    },
+    true,
+  );
+  await new Promise((r) => setTimeout(r, 20));
+
+  // Meanwhile, hosted origin refreshes and advances the shared floor to 43!
+  hostedServesNew = true;
+  await controller.maybeRefreshOrigin(
+    {
+      origin: "https://drive.zentri.me",
+      app: "kydrive-web",
+      channel: "stable",
+      source: "builtin",
+    },
+    true,
+  );
+
+  // Now release the stale corp refresh: it MUST NOT lower the floor or restore #40!
+  releaseCorpRefresh();
+  await staleCorpRefresh;
+
+  const settings = (await controller.handleMessage(
+    { type: "kyverify:ui:get-settings-state" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  )) as { readonly floors: Readonly<Record<string, number>> };
+  assert.equal(settings.floors["kydrive-web:stable"], 43);
+
+  const corpRule = fake.dnrRules.find(
+    (r) => r.condition.urlFilter === "|https://drive.corp.example/",
+  );
+  const corpCsp = corpRule?.action.responseHeaders.find(
+    (h) => h.header === "Content-Security-Policy",
+  )?.value;
+  assert.equal(corpCsp, LOCKDOWN_CSP);
+});
+
+test("retiring one of two permitted releases invalidates open and committing Chrome documents until reload", async () => {
+  const fx = await makeTestTrustFixture();
+  const env40 = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      version: "2026.12.0",
+      sequence: 40,
+      min_sequence: 35,
+      scriptBytes: utf8ToBytes("console.log('rel-40');"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const env42 = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      version: "2026.12.2",
+      sequence: 42,
+      min_sequence: 35,
+      scriptBytes: utf8ToBytes("console.log('rel-42');"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const env42Tight = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      version: "2026.12.2",
+      sequence: 42,
+      min_sequence: 41, // retires 40 while retaining 42!
+      scriptBytes: utf8ToBytes("console.log('rel-42');"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let retired40 = false;
+  let clockMs = 1_800_000_000_000;
+
+  const fake = createFakeExtensionApi({ firefox: false });
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    nowMs: () => clockMs,
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(retired40 ? [env42Tight] : [env42, env40]), {
+          status: 200,
+        });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  await controller.init();
+
+  // Tab 1 loads under DNR policy permitting BOTH 42 and 40 -> verified.
+  await controller.handleMainFrameCommit({
+    tabId: 1,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+    documentId: "doc-open-40-42",
+  });
+  const openBefore = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-open-40-42",
+      tab: { id: 1, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(openBefore.verified, true);
+
+  // Now floor rises to 41 (retiring 40 while keeping 42). Tab 2 commits under the
+  // OLD [42, 40] DNR policy and triggers the refresh.
+  retired40 = true;
+  clockMs += MANIFEST_REFRESH_INTERVAL_MS + 1000;
+  await controller.handleMainFrameCommit({
+    tabId: 2,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+    documentId: "doc-committing-under-old-policy",
+  });
+
+  // 1. Already-open Tab 1 MUST lose verified status (its CSP still permits retired #40)!
+  const openAfter = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-open-40-42",
+      tab: { id: 1, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(openAfter.verified, false);
+  assert.equal(fake.badgeByTab.get(1), "OLD");
+
+  // 2. Tab 2 (loaded under [42, 40] before refresh) MUST NOT become verified!
+  const commitAfter = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-committing-under-old-policy",
+      tab: { id: 2, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(commitAfter.verified, false);
+
+  // 3. Reloading Tab 2 AFTER DNR updates to [42]-only verifies cleanly!
+  await controller.handleMainFrameCommit({
+    tabId: 2,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+    documentId: "doc-reloaded-under-42",
+  });
+  const reloaded = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-reloaded-under-42",
+      tab: { id: 2, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(reloaded.verified, true);
+});
+
+test("Firefox blocks obsolete response if rollback floor advances during async SHA-384 hashing", async () => {
+  const fx = await makeTestTrustFixture();
+  const oldHtml = utf8ToBytes("<!doctype html><html><body>old-release-40</body></html>");
+  const envOld = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 40, min_sequence: 35, htmlBytes: oldHtml }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const envNew = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      sequence: 45,
+      min_sequence: 43,
+      htmlBytes: utf8ToBytes("<!doctype html><html><body>new-release-45</body></html>"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let hostedServesNew = false;
+  const fake = createFakeExtensionApi({
+    firefox: true,
+    managedData: {
+      origins: [{ origin: "https://drive.corp.example", app: "kydrive-web", channel: "stable" }],
+    },
+  });
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "firefox", majorVersion: "151" },
+    fetchFn: async (url) => {
+      if (url.startsWith("https://drive.corp.example/.well-known/kyverify/")) {
+        return new Response(JSON.stringify(envOld), { status: 200 });
+      }
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(hostedServesNew ? envNew : envOld), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  // Pause SHA-384 hashing mid-flight for the next Firefox response!
+  const origDigest = globalThis.crypto.subtle.digest.bind(globalThis.crypto.subtle);
+  let releaseHash!: () => void;
+  const hashGate = new Promise<void>((r) => {
+    releaseHash = r;
+  });
+  let pausedOnce = false;
+  globalThis.crypto.subtle.digest = (async (alg: AlgorithmIdentifier, data: BufferSource) => {
+    if (!pausedOnce && alg === "SHA-384") {
+      pausedOnce = true;
+      await hashGate;
+    }
+    return origDigest(alg, data);
+  }) as typeof globalThis.crypto.subtle.digest;
+
+  try {
+    fake.triggerBeforeRequest({
+      requestId: "req-midhash",
+      url: "https://drive.corp.example/",
+      tabId: 15,
+      frameId: 0,
+      type: "main_frame",
+    });
+    const rec = fake.getFilterRecord("req-midhash");
+    assert.ok(rec);
+    rec.filter.ondata?.({ data: toBufferSource(oldHtml) });
+    rec.filter.onstop?.();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(pausedOnce, true);
+
+    // While SHA-384 is paused, sibling origin advances floor to 43 (retiring #40)!
+    hostedServesNew = true;
+    await controller.maybeRefreshOrigin(
+      {
+        origin: "https://drive.zentri.me",
+        app: "kydrive-web",
+        channel: "stable",
+        source: "builtin",
+      },
+      true,
+    );
+
+    // Resume hashing -> response MUST be stubbed (NEVER released) and NOT verified!
+    releaseHash();
+    await new Promise((r) => setTimeout(r, 40));
+
+    assert.equal(rec.closed, true);
+    const written = bytesToUtf8(rec.chunks[0] ?? new Uint8Array(0));
+    assert.ok(written.includes("Blocked by Zentri Verify"));
+    assert.equal(written.includes("old-release-40"), false);
+
+    const hello = (await controller.handleMessage(
+      { type: "kyverify:cs:hello" },
+      {
+        id: "ext-test-id",
+        origin: "https://drive.corp.example",
+        url: "https://drive.corp.example/",
+        frameId: 0,
+        tab: { id: 15, url: "https://drive.corp.example/" },
+      },
+    )) as { readonly verified: boolean };
+    assert.equal(hello.verified, false);
+  } finally {
+    globalThis.crypto.subtle.digest = origDigest;
+  }
+});

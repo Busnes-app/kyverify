@@ -17,6 +17,13 @@ export type DocumentVerdictState =
       readonly version: string;
       readonly channel: ReleaseChannel;
       readonly sequence: number;
+      /**
+       * Complete set of release sequences permitted by the enforcement policy
+       * active when this document loaded (exact single sequence on Firefox;
+       * full enforced DNR release set on Chrome/Edge). Used to invalidate
+       * conservatively whenever a floor increase retires any permitted release.
+       */
+      readonly permittedSequences: readonly number[];
       readonly commit: string;
       readonly officialKyRelease: boolean;
     }
@@ -116,25 +123,28 @@ export class DocumentVerdictStore {
   ): Array<{ readonly tabId: number; readonly verdict: DocumentVerdictState }> {
     const updated: Array<{ readonly tabId: number; readonly verdict: DocumentVerdictState }> = [];
     for (const [fullKey, state] of this.byDoc.entries()) {
-      if (
-        state.kind === "verified" &&
-        state.app === app &&
-        state.channel === channel &&
-        state.sequence < effectiveFloor
-      ) {
+      if (state.kind !== "verified" || state.app !== app || state.channel !== channel) {
+        continue;
+      }
+      const retiredSeq = state.permittedSequences.find((seq) => seq < effectiveFloor);
+      const lowestSeq = retiredSeq ?? (state.sequence < effectiveFloor ? state.sequence : null);
+      if (lowestSeq !== null) {
         const replacement: DocumentVerdictState = {
           kind: "outdated-release",
           origin: state.origin,
           app: state.app,
           channel: state.channel,
-          sequence: state.sequence,
+          sequence: lowestSeq,
           effectiveFloor,
-          reason: `release sequence ${state.sequence} fell below updated rollback floor ${effectiveFloor}`,
+          reason: `release sequence ${lowestSeq} permitted by document policy fell below updated rollback floor ${effectiveFloor}`,
         };
         this.byDoc.set(fullKey, replacement);
         const colonIdx = fullKey.indexOf(":");
         const tabId = Number.parseInt(fullKey.slice(0, colonIdx), 10);
-        if (Number.isSafeInteger(tabId) && this.activeDocByTab.get(tabId) === fullKey.slice(colonIdx + 1)) {
+        if (
+          Number.isSafeInteger(tabId) &&
+          this.activeDocByTab.get(tabId) === fullKey.slice(colonIdx + 1)
+        ) {
           updated.push({ tabId, verdict: replacement });
         }
       }

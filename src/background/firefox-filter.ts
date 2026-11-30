@@ -286,23 +286,38 @@ export function installFirefoxVerifiers(params: {
           });
 
           if (decision.allow) {
+            // Recheck rollback eligibility against the LIVE accepted release set
+            // after async SHA-384 hashing in case the shared floor advanced mid-hash.
+            const currentReleases = params.getVerifiedReleases(origin);
+            const stillAccepted = currentReleases.find(
+              (v) =>
+                v.manifest.app === decision.matchedManifest.app &&
+                v.manifest.channel === decision.matchedManifest.channel &&
+                v.manifest.sequence === decision.matchedManifest.sequence,
+            );
+            if (stillAccepted === undefined) {
+              filter.write(stubForResourceType(resourceType));
+              filter.close();
+              params.onMismatch({
+                tabId: details.tabId,
+                documentId: docId,
+                origin,
+                kind: "rollback-below-floor",
+                path: decision.path,
+                observedHash: decision.observedHash,
+                reason: "release retired by rollback floor during response verification",
+              });
+              return;
+            }
             filter.write(combined);
             filter.close();
             if (resourceType === "main_frame") {
-              const matched = verifiedReleases.find(
-                (v) =>
-                  v.manifest.app === decision.matchedManifest.app &&
-                  v.manifest.channel === decision.matchedManifest.channel &&
-                  v.manifest.sequence === decision.matchedManifest.sequence,
-              );
-              if (matched !== undefined) {
-                params.onMainFrameVerified({
-                  tabId: details.tabId,
-                  documentId: docId,
-                  origin,
-                  matchedRelease: matched,
-                });
-              }
+              params.onMainFrameVerified({
+                tabId: details.tabId,
+                documentId: docId,
+                origin,
+                matchedRelease: stillAccepted,
+              });
             }
           } else {
             filter.write(decision.stubBytes);
