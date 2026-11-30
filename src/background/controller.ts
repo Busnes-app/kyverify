@@ -1040,7 +1040,11 @@ export class KyVerifyController {
 
     // Content script + extension UI messages.
     this.api.runtime.onMessage.addListener((message, sender, sendResponse) => {
-      void this.handleMessage(message, sender).then(sendResponse);
+      void this.handleMessage(message, sender)
+        .then(sendResponse)
+        .catch(() => {
+          sendResponse({ ok: false, error: "internal-error" });
+        });
       return true;
     });
 

@@ -38,6 +38,13 @@ function createFakeExtensionApi(options: {
   const dnrRules: DnrRule[] = [];
   const badgeByTab = new Map<number, string>();
   let dnrUpdates = 0;
+  let onMessageListener:
+    | ((
+        message: unknown,
+        sender: { readonly id?: string; readonly url?: string },
+        sendResponse: (resp: unknown) => void,
+      ) => boolean | void)
+    | null = null;
   let beforeReqListener:
     | ((
         details: WebRequestDetails,
@@ -68,7 +75,11 @@ function createFakeExtensionApi(options: {
       },
       onInstalled: { addListener: () => {} },
       onStartup: { addListener: () => {} },
-      onMessage: { addListener: () => {} },
+      onMessage: {
+        addListener: (cb) => {
+          onMessageListener = cb as typeof onMessageListener;
+        },
+      },
       onConnect: { addListener: () => {} },
     },
     storage: {
@@ -206,6 +217,13 @@ function createFakeExtensionApi(options: {
     getRegisteredScripts: () => registeredScripts,
     triggerBeforeRequest: (details: WebRequestDetails) => beforeReqListener?.(details),
     triggerHeadersReceived: (details: WebRequestDetails) => headersReceivedListener?.(details),
+    triggerRuntimeMessage: (
+      message: unknown,
+      sender: { readonly id?: string; readonly url?: string },
+    ) =>
+      new Promise<unknown>((resolve) => {
+        onMessageListener?.(message, sender, resolve);
+      }),
     getFilterRecord: (reqId: string) => filtersByReqId.get(reqId),
   };
 }
@@ -3129,22 +3147,16 @@ test("failed syncEnforcementRules during refresh is retried on subsequent refres
   await controller.init();
   const updatesAfterInit = fake.getDnrUpdates();
 
-  // First refresh publishes v2 in memory, then DNR update transiently rejects!
+  // First refresh via runtime.onMessage publishes v2 in memory, then DNR update transiently
+  // rejects -> onMessage listener MUST catch and deliver a structured { ok: false } response!
   serveV2 = true;
   failNextDnr = true;
-  await assert.rejects(
-    () =>
-      controller.maybeRefreshOrigin(
-        {
-          origin: "https://drive.zentri.me",
-          app: "kydrive-web",
-          channel: "stable",
-          source: "builtin",
-        },
-        true,
-      ),
-    /transient DNR update failure/,
-  );
+  const failedResp = (await fake.triggerRuntimeMessage(
+    { type: "kyverify:ui:refresh-manifests" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  )) as { readonly ok: boolean; readonly error?: string };
+  assert.equal(failedResp.ok, false);
+  assert.equal(failedResp.error, "internal-error");
   assert.equal(fake.getDnrUpdates(), updatesAfterInit);
 
   // Subsequent refresh sees identical v2 release set (changed=false), yet MUST retry DNR sync!

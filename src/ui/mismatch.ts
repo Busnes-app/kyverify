@@ -133,13 +133,29 @@ async function initMismatchPage(): Promise<void> {
     | ((status: LocalMismatchRecord["zentriStatus"], pending?: boolean) => void)
     | null = null;
   let pollingActive = false;
+  let pollTimerId: number | null = null;
+  let pageUnloaded = false;
+  window.addEventListener("pagehide", () => {
+    pageUnloaded = true;
+    if (pollTimerId !== null) {
+      window.clearTimeout(pollTimerId);
+      pollTimerId = null;
+    }
+    pollingActive = false;
+  });
+
   const startPolling = (): void => {
-    if (pollingActive) {
+    if (pollingActive || pageUnloaded) {
       return;
     }
     pollingActive = true;
     let attempts = 0;
     const poll = (): void => {
+      pollTimerId = null;
+      if (pageUnloaded) {
+        pollingActive = false;
+        return;
+      }
       attempts += 1;
       void api.runtime
         .sendMessage({
@@ -147,6 +163,10 @@ async function initMismatchPage(): Promise<void> {
           id: currentRecord.id,
         })
         .then((res) => {
+          if (pageUnloaded) {
+            pollingActive = false;
+            return;
+          }
           const latest = res as MismatchResponse | null;
           if (latest?.ok !== true || latest.record === null) {
             pollingActive = false;
@@ -157,8 +177,9 @@ async function initMismatchPage(): Promise<void> {
           const stillZentriPending = latest.zentriPending === true;
           renderEnterpriseStatus(currentRecord, stillEnterprisePending);
           updateZentriStatusUi?.(currentRecord.zentriStatus, stillZentriPending);
-          if ((stillEnterprisePending || stillZentriPending) && attempts < 60) {
-            window.setTimeout(poll, 500);
+          if (stillEnterprisePending || stillZentriPending) {
+            const delayMs = Math.min(5000, 500 + attempts * 250);
+            pollTimerId = window.setTimeout(poll, delayMs);
           } else {
             pollingActive = false;
           }
@@ -167,7 +188,7 @@ async function initMismatchPage(): Promise<void> {
           pollingActive = false;
         });
     };
-    window.setTimeout(poll, 500);
+    pollTimerId = window.setTimeout(poll, 500);
   };
   if (resp.enterprisePending === true || resp.zentriPending === true) {
     startPolling();
