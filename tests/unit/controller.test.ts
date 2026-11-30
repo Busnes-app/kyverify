@@ -3342,3 +3342,248 @@ test("failed saveZentriPreference during send with remember=true clears dispatch
   assert.equal(declineResp.ok, true);
   assert.equal(declineResp.status, "declined");
 });
+
+test("changing an enrolled origin from beta to stable clears its badge and fails status authorization until reload", async () => {
+  const fx = await makeTestTrustFixture();
+  const envBeta = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      channel: "beta",
+      version: "2026.12.9-beta.1",
+      sequence: 50,
+      min_sequence: 48,
+      scriptBytes: utf8ToBytes("console.log('beta');"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const envStable = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      channel: "stable",
+      version: "2026.12.1",
+      sequence: 42,
+      min_sequence: 39,
+      scriptBytes: utf8ToBytes("console.log('stable');"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let selfHostChannel: "beta" | "stable" = "beta";
+  const fake = createFakeExtensionApi({ firefox: false });
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url.startsWith("https://drive.selfhost.example/")) {
+        return new Response(
+          JSON.stringify(selfHostChannel === "beta" ? envBeta : envStable),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/beta.json")) {
+        return new Response(JSON.stringify(envBeta), { status: 200 });
+      }
+      if (url.includes("/stable.json")) {
+        return new Response(JSON.stringify(envStable), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  // 1. Enrol self-hosted origin on beta and verify an open document on Tab 95.
+  const enrolBeta = (await controller.handleMessage(
+    {
+      type: "kyverify:ui:enrol-origin",
+      origin: "https://drive.selfhost.example",
+      app: "kydrive-web",
+      channel: "beta",
+    },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  )) as { readonly ok: boolean };
+  assert.equal(enrolBeta.ok, true);
+  await navigateChrome(fake, controller, {
+    tabId: 95,
+    frameId: 0,
+    url: "https://drive.selfhost.example/",
+    documentId: "doc-beta-95",
+  });
+  const betaHello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.selfhost.example",
+      url: "https://drive.selfhost.example/",
+      frameId: 0,
+      documentId: "doc-beta-95",
+      tab: { id: 95, url: "https://drive.selfhost.example/" },
+    },
+  )) as { readonly verified: boolean; readonly status?: { readonly channel: string } };
+  assert.equal(betaHello.verified, true);
+  assert.equal(betaHello.status?.channel, "beta");
+  assert.equal(fake.badgeByTab.get(95), "OK");
+
+  // 2. Switch enrollment channel from beta -> stable!
+  selfHostChannel = "stable";
+  const enrolStable = (await controller.handleMessage(
+    {
+      type: "kyverify:ui:enrol-origin",
+      origin: "https://drive.selfhost.example",
+      app: "kydrive-web",
+      channel: "stable",
+    },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  )) as { readonly ok: boolean };
+  assert.equal(enrolStable.ok, true);
+
+  // Open beta document MUST immediately lose its badge AND fail status authorization!
+  assert.equal(fake.badgeByTab.get(95), "");
+  const staleBetaHello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.selfhost.example",
+      url: "https://drive.selfhost.example/",
+      frameId: 0,
+      documentId: "doc-beta-95",
+      tab: { id: 95, url: "https://drive.selfhost.example/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(staleBetaHello.verified, false);
+
+  // 3. Reloading Tab 95 under stable verifies cleanly under channel="stable"!
+  await navigateChrome(fake, controller, {
+    tabId: 95,
+    frameId: 0,
+    url: "https://drive.selfhost.example/",
+    documentId: "doc-stable-95",
+  });
+  const stableHello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.selfhost.example",
+      url: "https://drive.selfhost.example/",
+      frameId: 0,
+      documentId: "doc-stable-95",
+      tab: { id: 95, url: "https://drive.selfhost.example/" },
+    },
+  )) as { readonly verified: boolean; readonly status?: { readonly channel: string } };
+  assert.equal(stableHello.verified, true);
+  assert.equal(stableHello.status?.channel, "stable");
+  assert.equal(fake.badgeByTab.get(95), "OK");
+});
+
+test("storage failures during mismatch save or rate-history save clean up pending flags and preserve sent outcomes", async () => {
+  const fx = await makeTestTrustFixture();
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const reportKp = await deriveX25519KeyPair(new Uint8Array(32).fill(0xaa));
+
+  let failNextMismatchSave = false;
+  let failNextRateHistorySave = false;
+  const fake = createFakeExtensionApi({
+    firefox: false,
+    managedData: {
+      report_endpoint: "https://secops.corp.example/mismatch",
+    },
+  });
+  const origSet = fake.api.storage.local.set;
+  fake.api.storage.local.set = async (items) => {
+    if (failNextMismatchSave && "kyverify.mismatchRecords" in items) {
+      failNextMismatchSave = false;
+      throw new Error("QuotaExceededError: mismatchRecords");
+    }
+    if (failNextRateHistorySave && "kyverify.zentriRateHistory" in items) {
+      failNextRateHistorySave = false;
+      throw new Error("QuotaExceededError: zentriRateHistory");
+    }
+    return origSet(items);
+  };
+
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    reportPins: {
+      endpointUrl: "https://reports.zentri.me/v1/report",
+      primaryKey: { keyId: "test-key", publicKeyBase64: bytesToBase64(reportKp.publicKey) },
+      backupKey: null,
+      spkiSha256Pins: [],
+    },
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url === "https://secops.corp.example/mismatch" || url === "https://reports.zentri.me/v1/report") {
+        return new Response("", { status: 202 });
+      }
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  // 1. Initial saveMismatchRecords rejects -> pending flags MUST be cleaned up (not stuck true)!
+  failNextMismatchSave = true;
+  await assert.rejects(
+    () =>
+      controller.handleMessage(
+        { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/fail-save.js" },
+        {
+          id: "ext-test-id",
+          origin: "https://drive.zentri.me",
+          url: "https://drive.zentri.me/",
+          frameId: 0,
+          documentId: "doc-save-fail",
+          tab: { id: 96, url: "https://drive.zentri.me/" },
+        },
+      ),
+    /QuotaExceededError: mismatchRecords/,
+  );
+
+  const afterSaveFail = (await controller.handleMessage(
+    { type: "kyverify:ui:get-mismatch", id: null },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
+  )) as {
+    readonly enterprisePending?: boolean;
+    readonly zentriPending?: boolean;
+    readonly record: LocalMismatchRecord | null;
+  };
+  assert.ok(afterSaveFail.record);
+  assert.equal(afterSaveFail.enterprisePending, false);
+  assert.equal(afterSaveFail.zentriPending, false);
+
+  // 2. Manual Zentri send succeeds at the network, then saveZentriRateHistory throws -> MUST preserve "sent"!
+  failNextRateHistorySave = true;
+  const sendResp = (await controller.handleMessage(
+    {
+      type: "kyverify:ui:respond-zentri-report",
+      id: afterSaveFail.record.id,
+      action: "send",
+      remember: false,
+    },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
+  )) as { readonly ok: boolean; readonly status: string };
+  assert.equal(sendResp.ok, true);
+  assert.equal(sendResp.status, "sent");
+
+  // Subsequent decline MUST see already-dispatched (proving dispatch state stayed "sent")!
+  const lateDecline = (await controller.handleMessage(
+    {
+      type: "kyverify:ui:respond-zentri-report",
+      id: afterSaveFail.record.id,
+      action: "decline",
+      remember: false,
+    },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
+  )) as { readonly ok: boolean; readonly error?: string };
+  assert.equal(lateDecline.ok, false);
+  assert.equal(lateDecline.error, "already-dispatched");
+});

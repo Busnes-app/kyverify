@@ -151,6 +151,35 @@ export class DocumentVerdictStore {
     }
     return updated;
   }
+
+  /**
+   * Clear any open document verdict whose origin is no longer enrolled or whose
+   * app/channel no longer matches the current enrollment (e.g. beta -> stable
+   * or managed policy update). Returns affected active tab IDs for badge reset.
+   */
+  invalidateUnmatchedEnrollments(
+    enrolledOrigins: ReadonlyMap<string, EnrolledOrigin>,
+  ): number[] {
+    const affectedTabs: number[] = [];
+    for (const [fullKey, state] of this.byDoc.entries()) {
+      const enrolled = enrolledOrigins.get(state.origin);
+      const channelMismatch =
+        (state.kind === "verified" || state.kind === "outdated-release") &&
+        enrolled !== undefined &&
+        state.channel !== enrolled.channel;
+      if (enrolled === undefined || state.app !== enrolled.app || channelMismatch) {
+        this.byDoc.delete(fullKey);
+        const colonIdx = fullKey.indexOf(":");
+        const tabId = Number.parseInt(fullKey.slice(0, colonIdx), 10);
+        const docId = fullKey.slice(colonIdx + 1);
+        if (Number.isSafeInteger(tabId) && this.activeDocByTab.get(tabId) === docId) {
+          this.activeDocByTab.delete(tabId);
+          affectedTabs.push(tabId);
+        }
+      }
+    }
+    return affectedTabs;
+  }
 }
 
 export interface SenderContext {
@@ -230,6 +259,9 @@ export function authorizeVerifiedPageSender(params: {
   }
   if (verdict.kind !== "verified") {
     return { ok: false, reason: `document-not-verified:${verdict.kind}` };
+  }
+  if (verdict.channel !== enrolled.channel) {
+    return { ok: false, reason: "verdict-channel-mismatch" };
   }
 
   return {

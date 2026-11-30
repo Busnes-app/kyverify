@@ -620,60 +620,61 @@ export class KyVerifyController {
 
     // Persist the initial record BEFORE showing the notification so clicking
     // the notification during slow network delivery always opens this record.
+    const willAutoSendZentri = eligibility.eligible && this.zentriPreference === "always";
     if (this.managedConfig.report_endpoint !== null) {
       this.enterpriseDeliveryInFlight.add(recordId);
     }
-    const willAutoSendZentri = eligibility.eligible && this.zentriPreference === "always";
     if (willAutoSendZentri) {
       this.zentriAutoPending.add(recordId);
     }
-    const nextRecords = [initialRecord, ...this.mismatchRecords].slice(0, 100);
-    if (this.mismatchRecords.length >= 100) {
-      const retainedIds = new Set(nextRecords.map((r) => r.id));
-      for (const id of this.zentriDispatchState.keys()) {
-        if (!retainedIds.has(id)) {
-          this.zentriDispatchState.delete(id);
-        }
-      }
-    }
-    this.mismatchRecords = nextRecords;
-    await saveMismatchRecords(this.api, this.mismatchRecords);
-    const activeDocAfterSave = this.verdicts.getActiveDocumentId(params.tabId);
-    if (!isStaleDoc && activeDocAfterSave === params.documentId) {
-      await updateTabBadge(this.api, params.tabId, verdict);
-    }
-    await showMismatchNotification(this.api, recordId, params.origin, params.kind);
 
-    // 1. Enterprise admin endpoint (automatic when managed report_endpoint is set).
     let enterpriseSent: boolean;
-    try {
-      enterpriseSent = await sendEnterpriseReport({
-        record: initialRecord,
-        managedConfig: this.managedConfig,
-        fetchFn: this.fetchFn,
-      });
-      if (enterpriseSent) {
-        const idxAfterEnt = this.mismatchRecords.findIndex((r) => r.id === recordId);
-        const liveAfterEnt = idxAfterEnt >= 0 ? this.mismatchRecords[idxAfterEnt] : undefined;
-        if (idxAfterEnt >= 0 && liveAfterEnt !== undefined) {
-          this.mismatchRecords[idxAfterEnt] = {
-            ...liveAfterEnt,
-            enterpriseSent: true,
-          };
-          await saveMismatchRecords(this.api, this.mismatchRecords);
-        }
-      }
-    } finally {
-      this.enterpriseDeliveryInFlight.delete(recordId);
-    }
-
-    // 2. Opt-in Zentri automatic send ONLY if eligible, preference is "always",
-    //    AND the live record was not declined or already dispatched while
-    //    Enterprise delivery (or an earlier queued send) was in flight.
-    //    Serialized through zentriSendQueue so concurrent sends never race on
-    //    zentriRateHistory or bypass per-origin-release / daily rate limits.
     let autoZentriStatus: LocalMismatchRecord["zentriStatus"] | null = null;
     try {
+      const nextRecords = [initialRecord, ...this.mismatchRecords].slice(0, 100);
+      if (this.mismatchRecords.length >= 100) {
+        const retainedIds = new Set(nextRecords.map((r) => r.id));
+        for (const id of this.zentriDispatchState.keys()) {
+          if (!retainedIds.has(id)) {
+            this.zentriDispatchState.delete(id);
+          }
+        }
+      }
+      this.mismatchRecords = nextRecords;
+      await saveMismatchRecords(this.api, this.mismatchRecords);
+      const activeDocAfterSave = this.verdicts.getActiveDocumentId(params.tabId);
+      if (!isStaleDoc && activeDocAfterSave === params.documentId) {
+        await updateTabBadge(this.api, params.tabId, verdict);
+      }
+      await showMismatchNotification(this.api, recordId, params.origin, params.kind);
+
+      // 1. Enterprise admin endpoint (automatic when managed report_endpoint is set).
+      try {
+        enterpriseSent = await sendEnterpriseReport({
+          record: initialRecord,
+          managedConfig: this.managedConfig,
+          fetchFn: this.fetchFn,
+        });
+        if (enterpriseSent) {
+          const idxAfterEnt = this.mismatchRecords.findIndex((r) => r.id === recordId);
+          const liveAfterEnt = idxAfterEnt >= 0 ? this.mismatchRecords[idxAfterEnt] : undefined;
+          if (idxAfterEnt >= 0 && liveAfterEnt !== undefined) {
+            this.mismatchRecords[idxAfterEnt] = {
+              ...liveAfterEnt,
+              enterpriseSent: true,
+            };
+            await saveMismatchRecords(this.api, this.mismatchRecords);
+          }
+        }
+      } finally {
+        this.enterpriseDeliveryInFlight.delete(recordId);
+      }
+
+      // 2. Opt-in Zentri automatic send ONLY if eligible, preference is "always",
+      //    AND the live record was not declined or already dispatched while
+      //    Enterprise delivery (or an earlier queued send) was in flight.
+      //    Serialized through zentriSendQueue so concurrent sends never race on
+      //    zentriRateHistory or bypass per-origin-release / daily rate limits.
       if (eligibility.eligible && this.zentriPreference === "always") {
         autoZentriStatus = await this.enqueueZentriSend(async () => {
           const liveBeforeAuto = this.mismatchRecords.find((r) => r.id === recordId);
@@ -687,8 +688,9 @@ export class KyVerifyController {
             return null;
           }
           this.zentriDispatchState.set(recordId, "sending");
+          let outcome: Awaited<ReturnType<typeof sendOptInZentriReport>>;
           try {
-            const outcome = await sendOptInZentriReport({
+            outcome = await sendOptInZentriReport({
               record: initialRecord,
               managedConfig: this.managedConfig,
               highestSeenSequence: highestSeq,
@@ -701,31 +703,40 @@ export class KyVerifyController {
               spkiPinBroken: this.firefoxSpkiBroken,
               fetchFn: this.fetchFn,
             });
-            if (outcome.status === "sent") {
-              this.zentriDispatchState.set(recordId, "sent");
-              this.zentriRateHistory = [...outcome.updatedHistory];
-              await saveZentriRateHistory(this.api, this.zentriRateHistory);
-              return "sent" as const;
-            }
-            if (outcome.status === "rate-limited") {
-              this.zentriDispatchState.delete(recordId);
-              this.zentriRateHistory = [...outcome.updatedHistory];
-              await saveZentriRateHistory(this.api, this.zentriRateHistory);
-              return "rate-limited" as const;
-            }
-            if (outcome.status === "failed") {
-              this.zentriDispatchState.delete(recordId);
-              return "failed" as const;
-            }
-            this.zentriDispatchState.delete(recordId);
-            return "not-offered" as const;
           } catch {
             this.zentriDispatchState.delete(recordId);
             return "failed" as const;
           }
+          if (outcome.status === "sent") {
+            this.zentriDispatchState.set(recordId, "sent");
+            this.zentriRateHistory = [...outcome.updatedHistory];
+            try {
+              await saveZentriRateHistory(this.api, this.zentriRateHistory);
+            } catch {
+              // Keep in-memory history and preserve the confirmed "sent" outcome.
+            }
+            return "sent" as const;
+          }
+          if (outcome.status === "rate-limited") {
+            this.zentriDispatchState.delete(recordId);
+            this.zentriRateHistory = [...outcome.updatedHistory];
+            try {
+              await saveZentriRateHistory(this.api, this.zentriRateHistory);
+            } catch {
+              // Keep in-memory history and preserve the "rate-limited" outcome.
+            }
+            return "rate-limited" as const;
+          }
+          if (outcome.status === "failed") {
+            this.zentriDispatchState.delete(recordId);
+            return "failed" as const;
+          }
+          this.zentriDispatchState.delete(recordId);
+          return "not-offered" as const;
         });
       }
     } finally {
+      this.enterpriseDeliveryInFlight.delete(recordId);
       this.zentriAutoPending.delete(recordId);
     }
 
@@ -772,6 +783,17 @@ export class KyVerifyController {
     return typeof sender.url === "string" && sender.url.startsWith(uiPrefix);
   }
 
+  private async invalidateUnmatchedEnrollmentVerdicts(): Promise<void> {
+    const affectedTabs = this.verdicts.invalidateUnmatchedEnrollments(this.enrolledOrigins);
+    for (const tabId of affectedTabs) {
+      this.pendingMainFramePolicyByTab.delete(tabId);
+      this.inFlightFirefoxMainFrameByTab.delete(tabId);
+      this.pendingFirefoxCommitByTab.delete(tabId);
+      this.firefoxUsedSequencesByTab.delete(tabId);
+      await updateTabBadge(this.api, tabId, null);
+    }
+  }
+
   private buildVerifiedPageStatus(
     verdict: Extract<DocumentVerdictState, { readonly kind: "verified" }>,
   ): VerifiedPageStatus {
@@ -815,6 +837,22 @@ export class KyVerifyController {
             this.managedConfig.origins,
             this.userOrigins,
           );
+          await this.invalidateUnmatchedEnrollmentVerdicts();
+          for (const origin of [...this.verifiedByOrigin.keys()]) {
+            const enrolled = this.enrolledOrigins.get(origin);
+            const current = this.verifiedByOrigin.get(origin) ?? [];
+            const channelMismatch =
+              enrolled === undefined ||
+              current.some(
+                (v) => v.manifest.app !== enrolled.app || v.manifest.channel !== enrolled.channel,
+              );
+            if (channelMismatch) {
+              this.verifiedByOrigin.delete(origin);
+              this.summaryByOrigin.delete(origin);
+              this.lastRefreshByOrigin.delete(origin);
+            }
+          }
+          await this.syncEnforcementRules();
           await this.refreshAllOrigins();
           await syncEnrolledContentScripts(this.api, this.enrolledOrigins);
           await this.syncEnforcementRules();
@@ -1710,6 +1748,10 @@ export class KyVerifyController {
         ];
         await saveUserOrigins(this.api, this.userOrigins);
         this.enrolledOrigins = resolveEnrolledOrigins(this.managedConfig.origins, this.userOrigins);
+        this.verifiedByOrigin.delete(normalized);
+        this.summaryByOrigin.delete(normalized);
+        this.lastRefreshByOrigin.delete(normalized);
+        await this.invalidateUnmatchedEnrollmentVerdicts();
 
         // Spec §3: clear service workers and HTTP cache on enrolment, install
         // fail-closed LOCKDOWN_CSP immediately before fetching manifests, then
@@ -1739,6 +1781,7 @@ export class KyVerifyController {
         this.verifiedByOrigin.delete(normalized);
         this.summaryByOrigin.delete(normalized);
         this.lastRefreshByOrigin.delete(normalized);
+        await this.invalidateUnmatchedEnrollmentVerdicts();
         await syncEnrolledContentScripts(this.api, this.enrolledOrigins);
         await this.syncEnforcementRules();
         return { ok: true };
@@ -1895,9 +1938,10 @@ export class KyVerifyController {
         }
 
         const nextStatus = await this.enqueueZentriSend(async () => {
+          let outcome: Awaited<ReturnType<typeof sendOptInZentriReport>>;
           try {
             const fk = floorKey(record.app, record.channel);
-            const outcome = await sendOptInZentriReport({
+            outcome = await sendOptInZentriReport({
               record,
               managedConfig: this.managedConfig,
               highestSeenSequence: this.highestSeen[fk] ?? null,
@@ -1910,29 +1954,37 @@ export class KyVerifyController {
               spkiPinBroken: this.firefoxSpkiBroken,
               fetchFn: this.fetchFn,
             });
-
-            if (outcome.status === "sent") {
-              this.zentriDispatchState.set(recordId, "sent");
-              this.zentriRateHistory = [...outcome.updatedHistory];
-              await saveZentriRateHistory(this.api, this.zentriRateHistory);
-              return "sent" as const;
-            }
-            if (outcome.status === "rate-limited") {
-              this.zentriDispatchState.delete(recordId);
-              this.zentriRateHistory = [...outcome.updatedHistory];
-              await saveZentriRateHistory(this.api, this.zentriRateHistory);
-              return "rate-limited" as const;
-            }
-            if (outcome.status === "blocked") {
-              this.zentriDispatchState.delete(recordId);
-              return "not-offered" as const;
-            }
-            this.zentriDispatchState.delete(recordId);
-            return "failed" as const;
           } catch {
             this.zentriDispatchState.delete(recordId);
             return "failed" as const;
           }
+
+          if (outcome.status === "sent") {
+            this.zentriDispatchState.set(recordId, "sent");
+            this.zentriRateHistory = [...outcome.updatedHistory];
+            try {
+              await saveZentriRateHistory(this.api, this.zentriRateHistory);
+            } catch {
+              // Keep in-memory history and preserve the confirmed "sent" outcome.
+            }
+            return "sent" as const;
+          }
+          if (outcome.status === "rate-limited") {
+            this.zentriDispatchState.delete(recordId);
+            this.zentriRateHistory = [...outcome.updatedHistory];
+            try {
+              await saveZentriRateHistory(this.api, this.zentriRateHistory);
+            } catch {
+              // Keep in-memory history and preserve the "rate-limited" outcome.
+            }
+            return "rate-limited" as const;
+          }
+          if (outcome.status === "blocked") {
+            this.zentriDispatchState.delete(recordId);
+            return "not-offered" as const;
+          }
+          this.zentriDispatchState.delete(recordId);
+          return "failed" as const;
         });
 
         // Re-locate by recordId and merge into the LIVE record so concurrent
