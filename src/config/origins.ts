@@ -157,6 +157,24 @@ export function isBuiltinHostedOrigin(origin: string): boolean {
 }
 
 /**
+ * Convert an exact HTTPS origin (which may include a non-default port such as
+ * https://drive.example.com:8443) into a valid WebExtension match pattern
+ * (https://drive.example.com/*). WebExtension match patterns forbid explicit
+ * ports; exact origin+port binding is enforced separately at runtime.
+ */
+export function originToMatchPattern(httpsOrigin: string): string | null {
+  const normalized = normalizeHttpsOrigin(httpsOrigin);
+  if (normalized === null) {
+    return null;
+  }
+  const parsed = new URL(normalized);
+  if (parsed.hostname.length === 0) {
+    return null;
+  }
+  return `https://${parsed.hostname}/*`;
+}
+
+/**
  * Merge built-in, managed, and user-enrolled origins with deterministic precedence:
  * built-in hosted origins cannot be shadowed; managed origins take precedence over user entries.
  */

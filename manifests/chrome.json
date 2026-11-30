@@ -5,6 +5,7 @@
     "type": "module"
   },
   "permissions": [
+    "activeTab",
     "storage",
     "declarativeNetRequest",
     "webRequest",

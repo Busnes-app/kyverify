@@ -10,6 +10,7 @@
     "type": "module"
   },
   "permissions": [
+    "activeTab",
     "storage",
     "webRequest",
     "webRequestBlocking",

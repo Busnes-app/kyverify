@@ -3,7 +3,7 @@
  * strictly limited to enrolled origins (spec §3, §4, §9).
  */
 
-import type { EnrolledOrigin } from "../config/origins.js";
+import { originToMatchPattern, type EnrolledOrigin } from "../config/origins.js";
 import type { WebExtensionApi } from "../env/webextension.d.ts";
 
 const CONTENT_SCRIPT_ID = "kyverify-enrolled-bridge";
@@ -33,6 +33,10 @@ export async function clearOriginServiceWorkersAndCache(
 /**
  * Register the isolated-world document_start content script ONLY on enrolled
  * origins, top frame only (allFrames: false). Non-enrolled sites receive nothing.
+ *
+ * Strips non-default ports when building WebExtension match patterns (ports are
+ * invalid in match patterns; exact origin+port binding is enforced in background).
+ * Validates replacement patterns before unregistering the active script.
  */
 export async function syncEnrolledContentScripts(
   api: WebExtensionApi,
@@ -41,25 +45,49 @@ export async function syncEnrolledContentScripts(
   if (api.scripting === undefined) {
     return;
   }
-  const existing = await api.scripting.getRegisteredContentScripts();
-  const hasExisting = existing.some((s) => s.id === CONTENT_SCRIPT_ID);
-  if (hasExisting) {
-    await api.scripting.unregisterContentScripts({ ids: [CONTENT_SCRIPT_ID] });
-  }
 
-  const matches = [...enrolledOrigins.keys()].sort().map((origin) => `${origin}/*`);
+  const patternSet = new Set<string>();
+  for (const origin of enrolledOrigins.keys()) {
+    const pattern = originToMatchPattern(origin);
+    if (pattern !== null) {
+      patternSet.add(pattern);
+    }
+  }
+  const matches = [...patternSet].sort();
+
+  const existing = await api.scripting.getRegisteredContentScripts();
+  const prevScript = existing.find((s) => s.id === CONTENT_SCRIPT_ID);
+
   if (matches.length === 0) {
+    if (prevScript !== undefined) {
+      await api.scripting.unregisterContentScripts({ ids: [CONTENT_SCRIPT_ID] });
+    }
     return;
   }
 
-  await api.scripting.registerContentScripts([
-    {
-      id: CONTENT_SCRIPT_ID,
-      matches,
-      js: ["content/bridge.js"],
-      runAt: "document_start",
-      allFrames: false,
-      persistAcrossSessions: true,
-    },
-  ]);
+  const replacement = {
+    id: CONTENT_SCRIPT_ID,
+    matches,
+    js: ["content/bridge.js"],
+    runAt: "document_start" as const,
+    allFrames: false,
+    persistAcrossSessions: true,
+  };
+
+  if (prevScript !== undefined) {
+    await api.scripting.unregisterContentScripts({ ids: [CONTENT_SCRIPT_ID] });
+  }
+  try {
+    await api.scripting.registerContentScripts([replacement]);
+  } catch (err) {
+    // Restore previous working registration if replacement fails.
+    if (prevScript !== undefined) {
+      try {
+        await api.scripting.registerContentScripts([prevScript]);
+      } catch {
+        // Best-effort restore.
+      }
+    }
+    throw err;
+  }
 }

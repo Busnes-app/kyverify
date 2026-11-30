@@ -13,6 +13,7 @@ Every permission in `manifests/base.json`, `manifests/chrome.json`, `manifests/e
 
 | Permission | Browsers | Justification |
 | --- | --- | --- |
+| `activeTab` | Chrome, Edge, Firefox | Grants temporary read access to the active tab's URL only when the user clicks the Zentri Verify toolbar shield to open the pop-up, enabling one-click self-hosted origin enrolment without background tab or history access. |
 | `storage` | Chrome, Edge, Firefox | Persists user-enrolled origins, monotonic `min_sequence` rollback floors, cached signed manifests (re-verified on use), local mismatch records, opt-in report preference, and daily report rate-limit counters; reads Enterprise `storage.managed`. |
 | `declarativeNetRequest` | Chrome, Edge | Installs per-origin dynamic `modifyHeaders` rules that `set` (replace) `Content-Security-Policy` and `Integrity-Policy: blocked-destinations=(script)` on enrolled origins so the browser refuses unlisted scripts. |
 | `webRequest` | Chrome, Edge, Firefox | On Chrome/Edge: observes requests on enrolled origins to flag unlisted executable paths. On Firefox: enables header replacement and response body hashing. |

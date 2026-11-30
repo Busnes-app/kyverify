@@ -210,7 +210,10 @@ export interface WebExtensionApi {
       addListener(
         cb: (
           details: WebRequestDetails,
-        ) => void | { readonly responseHeaders?: HttpHeader[] },
+        ) =>
+          | void
+          | { readonly responseHeaders?: HttpHeader[] }
+          | Promise<void | { readonly responseHeaders?: HttpHeader[] }>,
         filter: { readonly urls: readonly string[]; readonly types?: readonly string[] },
         extraInfoSpec?: readonly string[],
       ): void;

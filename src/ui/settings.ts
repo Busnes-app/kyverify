@@ -2,6 +2,7 @@ import { getExtensionApi } from "../background/api.js";
 import {
   KY_APP_LABELS,
   normalizeHttpsOrigin,
+  originToMatchPattern,
   type EnrolledOrigin,
   type KyAppId,
   type ReleaseChannel,
@@ -173,7 +174,13 @@ function wireOriginForm(): void {
         return;
       }
       if (api.permissions !== undefined) {
-        const granted = await api.permissions.request({ origins: [`${normalized}/*`] });
+        const matchPattern = originToMatchPattern(normalized);
+        if (matchPattern === null) {
+          statusEl.textContent = "Invalid HTTPS origin.";
+          statusEl.classList.remove("hidden");
+          return;
+        }
+        const granted = await api.permissions.request({ origins: [matchPattern] });
         if (!granted) {
           statusEl.textContent = "Host permission was not granted.";
           statusEl.classList.remove("hidden");

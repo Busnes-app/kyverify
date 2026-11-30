@@ -5,6 +5,8 @@
  * - webRequest.filterResponseData hashes every document, script, style, font,
  *   and wasm response BEFORE the page gets any bytes, replacing mismatches with
  *   a safe stub and marking the tab red.
+ * - Gates both listeners on enrollment/init readiness so enrolled requests
+ *   arriving during startup can NEVER bypass verification (fail closed).
  * - SPKI pin verification on Firefox for reports.zentri.me via getSecurityInfo.
  */
 
@@ -72,6 +74,8 @@ export function replaceSecurityHeaders(
 
 export function installFirefoxVerifiers(params: {
   readonly api: WebExtensionApi;
+  readonly isEnrollmentReady: () => boolean;
+  readonly waitForEnrollment: () => Promise<void>;
   readonly getEnrolledOrigin: (origin: string) => EnrolledOrigin | undefined;
   readonly getVerifiedReleases: (origin: string) => readonly VerifiedRelease[];
   readonly getActiveDocumentId: (tabId: number) => string;
@@ -87,6 +91,28 @@ export function installFirefoxVerifiers(params: {
     return false;
   }
   const filterResponseData = wr.filterResponseData.bind(wr);
+
+  const computeHeaderDecision = (
+    details: WebRequestDetails,
+    origin: string,
+  ): { readonly responseHeaders?: HttpHeader[] } | undefined => {
+    if (params.getEnrolledOrigin(origin) === undefined) {
+      return undefined;
+    }
+    const verified = params.getVerifiedReleases(origin);
+    const csp =
+      details.url.length > MAX_VERIFIED_URL_LENGTH || verified.length === 0
+        ? LOCKDOWN_CSP
+        : buildEnforcedCsp(
+            verified.map((v) => ({
+              normalizedCsp: v.normalizedCsp,
+              scriptHashes: v.scriptHashes,
+            })),
+          );
+    return {
+      responseHeaders: replaceSecurityHeaders(details.responseHeaders, csp),
+    };
+  };
 
   // 1. Blocking header replacement for documents & frames on enrolled origins,
   //    plus SPKI pin verification on Firefox for reports.zentri.me.
@@ -114,22 +140,20 @@ export function installFirefoxVerifiers(params: {
       if (origin === null) {
         return;
       }
-      if (params.getEnrolledOrigin(origin) === undefined) {
-        return;
+
+      if (params.isEnrollmentReady()) {
+        return computeHeaderDecision(details, origin);
       }
-      const verified = params.getVerifiedReleases(origin);
-      const csp =
-        details.url.length > MAX_VERIFIED_URL_LENGTH || verified.length === 0
-          ? LOCKDOWN_CSP
-          : buildEnforcedCsp(
-              verified.map((v) => ({
-                normalizedCsp: v.normalizedCsp,
-                scriptHashes: v.scriptHashes,
-              })),
-            );
-      return {
-        responseHeaders: replaceSecurityHeaders(details.responseHeaders, csp),
-      };
+
+      // Enrollment/storage is still loading: defer response headers until ready
+      // (Firefox blocking webRequest natively awaits returned Promises).
+      // If initialization fails, fail closed with LOCKDOWN_CSP.
+      return params
+        .waitForEnrollment()
+        .then(() => computeHeaderDecision(details, origin))
+        .catch(() => ({
+          responseHeaders: replaceSecurityHeaders(details.responseHeaders, LOCKDOWN_CSP),
+        }));
     },
     { urls: ["https://*/*"] },
     ["blocking", "responseHeaders"],
@@ -142,22 +166,22 @@ export function installFirefoxVerifiers(params: {
       if (origin === null) {
         return;
       }
-      if (params.getEnrolledOrigin(origin) === undefined) {
-        return;
-      }
       const resourceType = classifyResourceType(details.type, details.url);
       if (resourceType === null) {
         return;
       }
 
-      // Coordinate main_frame request start with a deterministic per-navigation key
-      // so a previous navigation's verdict never carries over and subsequent
-      // webNavigation.onCommitted preserves the verified/mismatch result.
+      const readyAtStart = params.isEnrollmentReady();
+      // If enrollment is already loaded and this origin is not enrolled, do not filter.
+      if (readyAtStart && params.getEnrolledOrigin(origin) === undefined) {
+        return;
+      }
+
       const boundDocId =
         resourceType === "main_frame"
           ? details.documentId ?? `ff-${details.tabId}-${details.requestId}`
           : null;
-      if (boundDocId !== null) {
+      if (boundDocId !== null && readyAtStart) {
         params.onMainFrameRequestStart({
           tabId: details.tabId,
           documentId: boundDocId,
@@ -165,6 +189,8 @@ export function installFirefoxVerifiers(params: {
         });
       }
 
+      // Must call filterResponseData synchronously inside onBeforeRequest so
+      // bytes are buffered even if enrollment is still loading asynchronously.
       const filter = filterResponseData(details.requestId);
       const chunks: Uint8Array[] = [];
       let totalLength = 0;
@@ -182,6 +208,39 @@ export function installFirefoxVerifiers(params: {
 
       filter.onstop = () => {
         void (async () => {
+          let enrollmentLoadFailed = false;
+          if (!params.isEnrollmentReady()) {
+            try {
+              await params.waitForEnrollment();
+            } catch {
+              enrollmentLoadFailed = true;
+            }
+          }
+
+          // If initialization failed while a response was buffered, fail closed!
+          if (enrollmentLoadFailed) {
+            filter.write(stubForResourceType(resourceType));
+            filter.close();
+            return;
+          }
+
+          // If enrollment is now ready and this origin is NOT enrolled, pass bytes through untouched.
+          if (params.getEnrolledOrigin(origin) === undefined) {
+            for (const c of chunks) {
+              filter.write(c);
+            }
+            filter.close();
+            return;
+          }
+
+          if (boundDocId !== null && !readyAtStart) {
+            params.onMainFrameRequestStart({
+              tabId: details.tabId,
+              documentId: boundDocId,
+              origin,
+            });
+          }
+
           const docId =
             boundDocId ?? details.documentId ?? params.getActiveDocumentId(details.tabId);
           if (details.url.length > MAX_VERIFIED_URL_LENGTH) {

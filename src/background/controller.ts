@@ -12,6 +12,7 @@ import {
   isReleaseChannel,
   MAX_VERIFIED_URL_LENGTH,
   normalizeHttpsOrigin,
+  originToMatchPattern,
   resolveEnrolledOrigins,
   type EnrolledOrigin,
   type KyAppId,
@@ -124,7 +125,7 @@ export class KyVerifyController {
 
   private managedConfig: ManagedConfig = EMPTY_MANAGED_CONFIG;
   private userOrigins: EnrolledOrigin[] = [];
-  private enrolledOrigins = new Map<string, EnrolledOrigin>();
+  private enrolledOrigins = resolveEnrolledOrigins([], []);
   private floors: Record<string, number> = {};
   private highestSeen: Record<string, number> = {};
   private cachedEnvelopes: Record<string, readonly SignedReleaseEnvelope[]> = {};
@@ -601,6 +602,8 @@ export class KyVerifyController {
     // Install Firefox response body verifier OR Chrome/Edge webRequest observer.
     const firefoxInstalled = installFirefoxVerifiers({
       api: this.api,
+      isEnrollmentReady: () => this.initCompleted,
+      waitForEnrollment: () => this.init(),
       getEnrolledOrigin: (origin) => this.enrolledOrigins.get(origin),
       getVerifiedReleases: (origin) => this.verifiedByOrigin.get(origin) ?? [],
       getActiveDocumentId: (tabId) =>
@@ -767,6 +770,17 @@ export class KyVerifyController {
     // Chrome / Edge: refresh manifests if cooldown expired (or none accepted yet)
     // and synchronize DNR rules before evaluating the committed document.
     const refreshedChanged = await this.maybeRefreshOrigin(enrolled);
+
+    // Re-check document state after awaiting refresh: if another navigation
+    // replaced this document, or if a SW/CSP/unlisted-path mismatch was recorded
+    // while refresh was in flight, preserve that state and never overwrite it.
+    if (this.verdicts.getActiveDocumentId(details.tabId) !== docId) {
+      return;
+    }
+    const currentVerdict = this.verdicts.getVerdict({ tabId: details.tabId, documentId: docId });
+    if (currentVerdict?.kind === "mismatch") {
+      return;
+    }
 
     const summary = this.summaryByOrigin.get(origin);
     const accepted = summary?.accepted ?? [];
@@ -1108,7 +1122,11 @@ export class KyVerifyController {
           return { ok: false, error: "origin-controlled-by-builtin-or-policy" };
         }
         if (this.api.permissions !== undefined) {
-          const hasPerm = await this.api.permissions.contains({ origins: [`${normalized}/*`] });
+          const matchPattern = originToMatchPattern(normalized);
+          if (matchPattern === null) {
+            return { ok: false, error: "origin-must-be-https" };
+          }
+          const hasPerm = await this.api.permissions.contains({ origins: [matchPattern] });
           if (!hasPerm) {
             return { ok: false, error: "host-permission-not-granted" };
           }
@@ -1215,8 +1233,7 @@ export class KyVerifyController {
         if (typeof recordId !== "string" || (action !== "send" && action !== "decline")) {
           return { ok: false, error: "invalid-params" };
         }
-        const idx = this.mismatchRecords.findIndex((r) => r.id === recordId);
-        const record = idx >= 0 ? this.mismatchRecords[idx] : undefined;
+        const record = this.mismatchRecords.find((r) => r.id === recordId);
         if (record === undefined) {
           return { ok: false, error: "record-not-found" };
         }
@@ -1231,8 +1248,11 @@ export class KyVerifyController {
             await saveZentriPreference(this.api, "never");
           }
           const updated: LocalMismatchRecord = { ...record, zentriStatus: "declined" };
-          this.mismatchRecords[idx] = updated;
-          await saveMismatchRecords(this.api, this.mismatchRecords);
+          const currentIdx = this.mismatchRecords.findIndex((r) => r.id === recordId);
+          if (currentIdx >= 0) {
+            this.mismatchRecords[currentIdx] = updated;
+            await saveMismatchRecords(this.api, this.mismatchRecords);
+          }
           return { ok: true, status: "declined", record: updated };
         }
 
@@ -1269,9 +1289,14 @@ export class KyVerifyController {
           nextStatus = "not-offered";
         }
 
+        // Re-locate by recordId after async send so concurrently prepended
+        // mismatch records are never overwritten and evicted records are skipped.
         const updated: LocalMismatchRecord = { ...record, zentriStatus: nextStatus };
-        this.mismatchRecords[idx] = updated;
-        await saveMismatchRecords(this.api, this.mismatchRecords);
+        const currentIdx = this.mismatchRecords.findIndex((r) => r.id === recordId);
+        if (currentIdx >= 0) {
+          this.mismatchRecords[currentIdx] = updated;
+          await saveMismatchRecords(this.api, this.mismatchRecords);
+        }
         return { ok: true, status: nextStatus, record: updated };
       }
 

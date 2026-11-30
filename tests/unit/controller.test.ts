@@ -4,8 +4,10 @@ import {
   KyVerifyController,
   MANIFEST_REFRESH_INTERVAL_MS,
 } from "../../src/background/controller.js";
-import { extractHttpsOrigin } from "../../src/config/origins.js";
-import { bytesToUtf8, toBufferSource, utf8ToBytes } from "../../src/core/bytes.js";
+import { extractHttpsOrigin, originToMatchPattern } from "../../src/config/origins.js";
+import { bytesToBase64, bytesToUtf8, toBufferSource, utf8ToBytes } from "../../src/core/bytes.js";
+import { deriveX25519KeyPair } from "../../src/core/hpke.js";
+import type { LocalMismatchRecord } from "../../src/core/report.js";
 import {
   INTEGRITY_POLICY_HEADER_NAME,
   INTEGRITY_POLICY_HEADER_VALUE,
@@ -36,8 +38,14 @@ function createFakeExtensionApi(options: {
   let dnrUpdates = 0;
   let beforeReqListener: ((details: WebRequestDetails) => void) | null = null;
   let headersReceivedListener:
-    | ((details: WebRequestDetails) => void | { readonly responseHeaders?: HttpHeader[] })
+    | ((
+        details: WebRequestDetails,
+      ) =>
+        | void
+        | { readonly responseHeaders?: HttpHeader[] }
+        | Promise<void | { readonly responseHeaders?: HttpHeader[] }>)
     | null = null;
+  let registeredScripts: Array<{ readonly id: string; readonly matches: readonly string[] }> = [];
   const filtersByReqId = new Map<
     string,
     { readonly chunks: Uint8Array[]; closed: boolean; filter: StreamFilter }
@@ -98,9 +106,27 @@ function createFakeExtensionApi(options: {
       remove: async () => {},
     },
     scripting: {
-      getRegisteredContentScripts: async () => [],
-      registerContentScripts: async () => {},
-      unregisterContentScripts: async () => {},
+      getRegisteredContentScripts: async () =>
+        registeredScripts.map((s) => ({
+          id: s.id,
+          matches: s.matches,
+          js: ["content/bridge.js"],
+          runAt: "document_start" as const,
+          allFrames: false,
+        })),
+      registerContentScripts: async (scripts) => {
+        for (const s of scripts) {
+          for (const m of s.matches) {
+            if (/^https:\/\/[^/]+:\d+\//.test(m)) {
+              throw new Error(`Invalid match pattern with explicit port: ${m}`);
+            }
+          }
+        }
+        registeredScripts = scripts.map((s) => ({ id: s.id, matches: [...s.matches] }));
+      },
+      unregisterContentScripts: async () => {
+        registeredScripts = [];
+      },
     },
     ...(options.firefox
       ? {}
@@ -168,6 +194,7 @@ function createFakeExtensionApi(options: {
     dnrRules,
     badgeByTab,
     getDnrUpdates: () => dnrUpdates,
+    getRegisteredScripts: () => registeredScripts,
     triggerBeforeRequest: (details: WebRequestDetails) => beforeReqListener?.(details),
     triggerHeadersReceived: (details: WebRequestDetails) => headersReceivedListener?.(details),
     getFilterRecord: (reqId: string) => filtersByReqId.get(reqId),
@@ -499,7 +526,7 @@ test("Firefox preserves CSP enforcement and stubs tampered HTML for oversized en
   await controller.init();
 
   // 1. onHeadersReceived MUST still enforce LOCKDOWN_CSP + Integrity-Policy.
-  const headerResult = fake.triggerHeadersReceived({
+  const headerResult = await fake.triggerHeadersReceived({
     requestId: "req-oversized",
     url: oversizedUrl,
     tabId: 9,
@@ -648,4 +675,355 @@ test("raising shared app/channel floor invalidates sibling origin releases, DNR 
   )) as { readonly verified: boolean };
   assert.equal(afterHello.verified, false);
   assert.equal(fake.badgeByTab.get(2), "OLD");
+});
+
+test("Firefox defers interception until enrollment loads and blocks tampered HTML during startup", async () => {
+  const fx = await makeTestTrustFixture();
+  const goodHtml = utf8ToBytes("<!doctype html><html><body>good</body></html>");
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 42, min_sequence: 39, htmlBytes: goodHtml }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let releaseStorage!: () => void;
+  const storageGate = new Promise<void>((r) => {
+    releaseStorage = r;
+  });
+
+  const fake = createFakeExtensionApi({
+    firefox: true,
+    managedData: {
+      origins: [{ origin: "https://drive.corp.example", app: "kydrive-web", channel: "stable" }],
+    },
+  });
+  const origLocalGet = fake.api.storage.local.get;
+  fake.api.storage.local.get = async (keys) => {
+    await storageGate;
+    return origLocalGet(keys);
+  };
+
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "firefox", majorVersion: "151" },
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  const initPromise = controller.init();
+
+  // BEFORE storage resolves, a request arrives for managed origin https://drive.corp.example!
+  const headerPromise = fake.triggerHeadersReceived({
+    requestId: "req-early-ff",
+    url: "https://drive.corp.example/",
+    tabId: 12,
+    frameId: 0,
+    type: "main_frame",
+    responseHeaders: [{ name: "Content-Security-Policy", value: "default-src * 'unsafe-inline'" }],
+  });
+  fake.triggerBeforeRequest({
+    requestId: "req-early-ff",
+    url: "https://drive.corp.example/",
+    tabId: 12,
+    frameId: 0,
+    type: "main_frame",
+  });
+  const filterRec = fake.getFilterRecord("req-early-ff");
+  assert.ok(filterRec, "filterResponseData must attach synchronously while enrollment loads");
+  const hostileHtml = utf8ToBytes("<html><script>evilStartup()</script></html>");
+  filterRec.filter.ondata?.({ data: toBufferSource(hostileHtml) });
+  filterRec.filter.onstop?.();
+
+  // Also test an unrelated non-enrolled origin arriving during startup: must pass through after init!
+  fake.triggerBeforeRequest({
+    requestId: "req-other-ff",
+    url: "https://unrelated.example/",
+    tabId: 13,
+    frameId: 0,
+    type: "main_frame",
+  });
+  const otherRec = fake.getFilterRecord("req-other-ff");
+  assert.ok(otherRec);
+  const otherHtml = utf8ToBytes("<html>hello unrelated</html>");
+  otherRec.filter.ondata?.({ data: toBufferSource(otherHtml) });
+  otherRec.filter.onstop?.();
+
+  // Neither filter should have closed yet while storage is blocked!
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(filterRec.closed, false);
+
+  // Release storage so initialization finishes.
+  releaseStorage();
+  await initPromise;
+  const resolvedHeaders = await headerPromise;
+  await new Promise((r) => setTimeout(r, 30));
+
+  // Managed origin received enforced CSP + blocked HTML stub (NO hostile script passed through!).
+  assert.ok(resolvedHeaders && resolvedHeaders.responseHeaders);
+  const cspVal = resolvedHeaders.responseHeaders.find(
+    (h) => h.name.toLowerCase() === "content-security-policy",
+  )?.value;
+  assert.ok(cspVal && !cspVal.includes("unsafe-inline"));
+  assert.equal(filterRec.closed, true);
+  const written = bytesToUtf8(filterRec.chunks[0] ?? new Uint8Array(0));
+  assert.ok(written.includes("Blocked by Zentri Verify"));
+  assert.equal(written.includes("evilStartup"), false);
+
+  // Unrelated origin passed through untouched after enrollment resolved.
+  assert.equal(otherRec.closed, true);
+  assert.equal(bytesToUtf8(otherRec.chunks[0] ?? new Uint8Array(0)), "<html>hello unrelated</html>");
+});
+
+test("mismatch recorded while manifest refresh is in flight is preserved and never overwritten to verified", async () => {
+  const fx = await makeTestTrustFixture();
+  const envV1 = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let holdNextFetch = false;
+  let releaseRefresh!: () => void;
+  const refreshGate = new Promise<void>((r) => {
+    releaseRefresh = r;
+  });
+  let clockMs = 1_800_000_000_000;
+
+  const fake = createFakeExtensionApi({ firefox: false });
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    nowMs: () => clockMs,
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        if (holdNextFetch) {
+          await refreshGate;
+        }
+        return new Response(JSON.stringify(envV1), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  await controller.init();
+
+  // Trigger a refresh during commit, hold it open, and report a CSP violation for that exact docId!
+  holdNextFetch = true;
+  clockMs += MANIFEST_REFRESH_INTERVAL_MS + 1000;
+  const commitPromise = controller.handleMainFrameCommit({
+    tabId: 4,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+    documentId: "doc-race",
+  });
+  await new Promise((r) => setTimeout(r, 20));
+
+  await controller.handleMessage(
+    {
+      type: "kyverify:cs:csp-violation",
+      directive: "script-src",
+      blockedUri: "https://drive.zentri.me/evil.js",
+    },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-race",
+      tab: { id: 4, url: "https://drive.zentri.me/" },
+    },
+  );
+
+  releaseRefresh();
+  await commitPromise;
+
+  // Document MUST stay mismatch (never overwritten to verified)!
+  const hello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-race",
+      tab: { id: 4, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(hello.verified, false);
+  assert.equal(fake.badgeByTab.get(4), "!");
+});
+
+test("non-default port origins register valid portless match patterns while enforcing exact port at runtime", async () => {
+  assert.equal(
+    originToMatchPattern("https://drive.corp.example:8443"),
+    "https://drive.corp.example/*",
+  );
+
+  const fx = await makeTestTrustFixture();
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  const fake = createFakeExtensionApi({
+    firefox: false,
+    managedData: {
+      origins: [{ origin: "https://drive.corp.example:8443", app: "kydrive-web" }],
+    },
+  });
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  await controller.init();
+
+  const registered = fake.getRegisteredScripts();
+  assert.equal(registered.length, 1);
+  assert.ok(registered[0]?.matches.includes("https://drive.corp.example/*"));
+  assert.equal(
+    registered[0]?.matches.some((m) => m.includes(":8443")),
+    false,
+  );
+
+  // Exact enrolled port verifies; sibling port :9443 is refused!
+  await controller.handleMainFrameCommit({
+    tabId: 8,
+    frameId: 0,
+    url: "https://drive.corp.example:8443/",
+    documentId: "port-ok",
+  });
+  const okHello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.corp.example:8443",
+      url: "https://drive.corp.example:8443/",
+      frameId: 0,
+      documentId: "port-ok",
+      tab: { id: 8, url: "https://drive.corp.example:8443/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(okHello.verified, true);
+
+  const wrongPort = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.corp.example:9443",
+      url: "https://drive.corp.example:9443/",
+      frameId: 0,
+      documentId: "port-ok",
+      tab: { id: 8, url: "https://drive.corp.example:9443/" },
+    },
+  )) as { readonly ok: boolean };
+  assert.equal(wrongPort.ok, false);
+});
+
+test("concurrent mismatch during respond-zentri-report updates the original record by ID without overwriting", async () => {
+  const fx = await makeTestTrustFixture();
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const reportKp = await deriveX25519KeyPair(new Uint8Array(32).fill(0x66));
+
+  let releaseReportSend!: () => void;
+  const reportGate = new Promise<void>((r) => {
+    releaseReportSend = r;
+  });
+
+  const fake = createFakeExtensionApi({ firefox: false });
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    reportPins: {
+      endpointUrl: "https://reports.zentri.me/v1/report",
+      primaryKey: { keyId: "test-key", publicKeyBase64: bytesToBase64(reportKp.publicKey) },
+      backupKey: null,
+      spkiSha256Pins: [],
+    },
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url === "https://reports.zentri.me/v1/report") {
+        await reportGate;
+        return new Response("", { status: 202 });
+      }
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  await controller.init();
+
+  // Record mismatch A.
+  await controller.handleMessage(
+    { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/a.js" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-a",
+      tab: { id: 1, url: "https://drive.zentri.me/" },
+    },
+  );
+
+  const beforeState = (await controller.handleMessage(
+    { type: "kyverify:ui:get-settings-state" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  )) as { readonly mismatchRecords: readonly LocalMismatchRecord[] };
+  const recordAId = beforeState.mismatchRecords[0]?.id;
+  assert.ok(recordAId);
+
+  // Start sending report for record A (paused at reportGate).
+  const sendPromise = controller.handleMessage(
+    { type: "kyverify:ui:respond-zentri-report", id: recordAId, action: "send", remember: false },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
+  );
+  await new Promise((r) => setTimeout(r, 20));
+
+  // Concurrently record mismatch B (prepended to mismatchRecords, shifting A from index 0 to 1!).
+  await controller.handleMessage(
+    { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/b.js" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-b",
+      tab: { id: 1, url: "https://drive.zentri.me/" },
+    },
+  );
+
+  releaseReportSend();
+  await sendPromise;
+
+  const afterState = (await controller.handleMessage(
+    { type: "kyverify:ui:get-settings-state" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  )) as { readonly mismatchRecords: readonly LocalMismatchRecord[] };
+
+  assert.equal(afterState.mismatchRecords.length, 2);
+  const recB = afterState.mismatchRecords[0];
+  const recA = afterState.mismatchRecords[1];
+  assert.ok(recB && recA);
+  assert.notEqual(recB.id, recordAId);
+  assert.equal(recB.zentriStatus, "pending-ask");
+  assert.equal(recA.id, recordAId);
+  assert.equal(recA.zentriStatus, "sent");
 });

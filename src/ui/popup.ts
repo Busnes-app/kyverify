@@ -1,5 +1,10 @@
 import { getExtensionApi } from "../background/api.js";
-import { KY_APP_LABELS, type EnrolledOrigin, type KyAppId } from "../config/origins.js";
+import {
+  KY_APP_LABELS,
+  originToMatchPattern,
+  type EnrolledOrigin,
+  type KyAppId,
+} from "../config/origins.js";
 import type { DocumentVerdictState } from "../core/boundary.js";
 import {
   CHROME_EDGE_FIRST_RUN_LIMIT_COPY,
@@ -143,8 +148,16 @@ async function initPopup(): Promise<void> {
     enrolButton.addEventListener("click", () => {
       void (async () => {
         const app = enrolAppSelect.value as KyAppId;
-        if (api.permissions !== undefined) {
-          const granted = await api.permissions.request({ origins: [`${resp.origin}/*`] });
+        if (api.permissions !== undefined && resp.origin !== null) {
+          const matchPattern = originToMatchPattern(resp.origin);
+          if (matchPattern === null) {
+            if (enrolStatus) {
+              enrolStatus.textContent = "Invalid HTTPS origin.";
+              enrolStatus.classList.remove("hidden");
+            }
+            return;
+          }
+          const granted = await api.permissions.request({ origins: [matchPattern] });
           if (!granted) {
             if (enrolStatus) {
               enrolStatus.textContent = "Host permission was not granted.";
