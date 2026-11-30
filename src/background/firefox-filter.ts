@@ -129,11 +129,11 @@ export function installFirefoxVerifiers(params: {
     origin: string,
     resourceType: CheckedResourceType,
   ): void => {
-    const boundDocId =
-      resourceType === "main_frame"
-        ? details.documentId ?? `ff-${details.tabId}-${details.requestId}`
-        : null;
-    if (boundDocId !== null) {
+    const isMainFrame = resourceType === "main_frame";
+    const boundDocId = isMainFrame
+      ? details.documentId ?? `ff-${details.tabId}-${details.requestId}`
+      : details.documentId ?? params.getActiveDocumentId(details.tabId);
+    if (isMainFrame) {
       params.onMainFrameRequestStart({
         tabId: details.tabId,
         documentId: boundDocId,
@@ -168,8 +168,7 @@ export function installFirefoxVerifiers(params: {
           }
         }
 
-        const docId =
-          boundDocId ?? details.documentId ?? params.getActiveDocumentId(details.tabId);
+        const docId = boundDocId;
         if (details.url.length > MAX_VERIFIED_URL_LENGTH) {
           filter.write(stubForResourceType(resourceType));
           filter.close();
@@ -285,7 +284,7 @@ export function installFirefoxVerifiers(params: {
     };
 
     filter.onerror = () => {
-      if (boundDocId !== null) {
+      if (isMainFrame) {
         params.onMainFrameRequestError?.({
           tabId: details.tabId,
           documentId: boundDocId,

@@ -604,7 +604,11 @@ export class KyVerifyController {
       recordId,
       reason: params.reason,
     };
-    this.verdicts.setVerdict({ tabId: params.tabId, documentId: params.documentId }, verdict);
+    const activeDocId = this.verdicts.getActiveDocumentId(params.tabId);
+    const isStaleDoc = activeDocId !== null && activeDocId !== params.documentId;
+    if (!isStaleDoc) {
+      this.verdicts.setVerdict({ tabId: params.tabId, documentId: params.documentId }, verdict);
+    }
 
     // Persist the initial record BEFORE showing the notification so clicking
     // the notification during slow network delivery always opens this record.
@@ -626,7 +630,9 @@ export class KyVerifyController {
     }
     this.mismatchRecords = nextRecords;
     await saveMismatchRecords(this.api, this.mismatchRecords);
-    await updateTabBadge(this.api, params.tabId, verdict);
+    if (!isStaleDoc) {
+      await updateTabBadge(this.api, params.tabId, verdict);
+    }
     await showMismatchNotification(this.api, recordId, params.origin, params.kind);
 
     // 1. Enterprise admin endpoint (automatic when managed report_endpoint is set).

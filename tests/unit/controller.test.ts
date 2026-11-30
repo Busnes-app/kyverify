@@ -2995,3 +2995,85 @@ test("get-mismatch reports zentriPending=true after enterprise delivery finishes
   assert.equal(done.zentriPending, false);
   assert.equal(done.record?.zentriStatus, "sent");
 });
+
+test("stale Firefox subresource mismatch from previous document does not clobber new navigation verdict or badge", async () => {
+  const fx = await makeTestTrustFixture();
+  const goodHtml = utf8ToBytes("<!doctype html><html><body>clean-doc</body></html>");
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 42, min_sequence: 39, htmlBytes: goodHtml }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  const fake = createFakeExtensionApi({ firefox: true });
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "firefox", majorVersion: "151" },
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  // 1. Tab 80 loads Doc A and starts a slow stylesheet request bound to Doc A.
+  await fake.triggerBeforeRequest({
+    requestId: "req-doc-a-html",
+    url: "https://drive.zentri.me/",
+    tabId: 80,
+    frameId: 0,
+    type: "main_frame",
+  });
+  const docARec = fake.getFilterRecord("req-doc-a-html");
+  assert.ok(docARec);
+  docARec.filter.ondata?.({ data: toBufferSource(goodHtml) });
+  docARec.filter.onstop?.();
+  await new Promise((r) => setTimeout(r, 30));
+
+  await fake.triggerBeforeRequest({
+    requestId: "req-doc-a-slow-css",
+    url: "https://drive.zentri.me/assets/index-77d0.css",
+    tabId: 80,
+    frameId: 0,
+    type: "stylesheet",
+  });
+  const slowCssRec = fake.getFilterRecord("req-doc-a-slow-css");
+  assert.ok(slowCssRec);
+
+  // 2. Before Doc A's stylesheet finishes, Tab 80 navigates to verified Doc B!
+  await fake.triggerBeforeRequest({
+    requestId: "req-doc-b-html",
+    url: "https://drive.zentri.me/",
+    tabId: 80,
+    frameId: 0,
+    type: "main_frame",
+  });
+  const docBRec = fake.getFilterRecord("req-doc-b-html");
+  assert.ok(docBRec);
+  docBRec.filter.ondata?.({ data: toBufferSource(goodHtml) });
+  docBRec.filter.onstop?.();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(fake.badgeByTab.get(80), "OK");
+
+  // 3. Now Doc A's stale stylesheet finishes with tampered bytes -> MUST NOT clobber Doc B's verdict or badge!
+  slowCssRec.filter.ondata?.({ data: toBufferSource(utf8ToBytes("body { color: red; /* tampered */ }")) });
+  slowCssRec.filter.onstop?.();
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(fake.badgeByTab.get(80), "OK");
+  const docBHello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      tab: { id: 80, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(docBHello.verified, true);
+});

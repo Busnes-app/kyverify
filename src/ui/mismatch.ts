@@ -208,6 +208,11 @@ async function initMismatchPage(): Promise<void> {
           resultEl.classList.remove("hidden");
           resultEl.textContent = "Sending report to Zentri...";
           if (sendBtn) sendBtn.disabled = true;
+        } else {
+          resultEl.classList.add("hidden");
+          resultEl.textContent = "";
+          if (sendBtn) sendBtn.disabled = false;
+          if (declineBtn) declineBtn.disabled = false;
         }
         return;
       }
