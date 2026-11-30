@@ -15,11 +15,15 @@ import {
 import type { ManagedConfig } from "../core/managed-config.js";
 import type { ZentriReportPreference } from "../core/report.js";
 
+interface EnrolledOriginWithPermission extends EnrolledOrigin {
+  readonly hostPermissionGranted: boolean;
+}
+
 interface SettingsStateResponse {
   readonly ok: boolean;
   readonly browser: { readonly name: SupportedBrowserKind; readonly majorVersion: string };
   readonly version: string;
-  readonly enrolledOrigins: readonly EnrolledOrigin[];
+  readonly enrolledOrigins: readonly EnrolledOriginWithPermission[];
   readonly managedConfig: ManagedConfig;
   readonly zentriPreference: ZentriReportPreference;
   readonly floors: Readonly<Record<string, number>>;
@@ -71,8 +75,54 @@ async function renderSettings(): Promise<void> {
       tdChannel.textContent = item.channel;
       const tdSource = document.createElement("td");
       tdSource.textContent = item.source;
+      const tdPerm = document.createElement("td");
+      tdPerm.textContent = item.hostPermissionGranted ? "Granted" : "Not granted";
       const tdAction = document.createElement("td");
-      if (item.source === "user") {
+      if (!item.hostPermissionGranted) {
+        const grantBtn = document.createElement("button");
+        grantBtn.type = "button";
+        grantBtn.className = "primary";
+        grantBtn.textContent = "Grant permission";
+        grantBtn.addEventListener("click", () => {
+          const matchPattern = originToMatchPattern(item.origin);
+          const statusEl = document.getElementById("origin-form-status");
+          if (matchPattern === null || api.permissions === undefined) {
+            if (statusEl) {
+              statusEl.textContent = "Can't verify: browser host permission API is unavailable.";
+              statusEl.classList.remove("hidden");
+            }
+            return;
+          }
+          // Call permissions.request directly in the click handler (user gesture).
+          void api.permissions
+            .request({ origins: [matchPattern] })
+            .then(async (granted) => {
+              if (!granted) {
+                if (statusEl) {
+                  statusEl.textContent = `Can't verify: host permission was not granted for ${item.origin}.`;
+                  statusEl.classList.remove("hidden");
+                }
+                return;
+              }
+              await api.runtime.sendMessage({
+                type: "kyverify:ui:recheck-origin-permission",
+                origin: item.origin,
+              });
+              if (statusEl) {
+                statusEl.textContent = `Host permission granted for ${item.origin}. Reload open tabs to verify.`;
+                statusEl.classList.remove("hidden");
+              }
+              await renderSettings();
+            })
+            .catch(() => {
+              if (statusEl) {
+                statusEl.textContent = "Can't verify: host permission request failed.";
+                statusEl.classList.remove("hidden");
+              }
+            });
+        });
+        tdAction.appendChild(grantBtn);
+      } else if (item.source === "user") {
         const rmBtn = document.createElement("button");
         rmBtn.type = "button";
         rmBtn.textContent = "Remove";
@@ -87,7 +137,7 @@ async function renderSettings(): Promise<void> {
         });
         tdAction.appendChild(rmBtn);
       }
-      tr.append(tdOrigin, tdApp, tdChannel, tdSource, tdAction);
+      tr.append(tdOrigin, tdApp, tdChannel, tdSource, tdPerm, tdAction);
       tbody.appendChild(tr);
     }
   }
@@ -163,47 +213,58 @@ function wireOriginForm(): void {
 
   form?.addEventListener("submit", (event) => {
     event.preventDefault();
-    void (async () => {
-      if (!originInput || !appSelect || !channelSelect || !statusEl) {
-        return;
-      }
-      const normalized = normalizeHttpsOrigin(originInput.value.trim());
-      if (normalized === null) {
-        statusEl.textContent = "Enter an exact HTTPS origin (for example https://drive.example.com).";
-        statusEl.classList.remove("hidden");
-        return;
-      }
-      if (api.permissions !== undefined) {
-        const matchPattern = originToMatchPattern(normalized);
-        if (matchPattern === null) {
-          statusEl.textContent = "Invalid HTTPS origin.";
-          statusEl.classList.remove("hidden");
-          return;
-        }
-        const granted = await api.permissions.request({ origins: [matchPattern] });
+    if (!originInput || !appSelect || !channelSelect || !statusEl) {
+      return;
+    }
+    const normalized = normalizeHttpsOrigin(originInput.value.trim());
+    if (normalized === null) {
+      statusEl.textContent = "Enter an exact HTTPS origin (for example https://drive.example.com).";
+      statusEl.classList.remove("hidden");
+      return;
+    }
+    const matchPattern = originToMatchPattern(normalized);
+    if (matchPattern === null) {
+      statusEl.textContent = "Invalid HTTPS origin.";
+      statusEl.classList.remove("hidden");
+      return;
+    }
+    if (api.permissions === undefined) {
+      statusEl.textContent = "Can't verify: browser host permission API is unavailable.";
+      statusEl.classList.remove("hidden");
+      return;
+    }
+    const selectedApp = appSelect.value as KyAppId;
+    const selectedChannel = channelSelect.value as ReleaseChannel;
+    // Call permissions.request directly from the submit gesture for this exact origin only.
+    void api.permissions
+      .request({ origins: [matchPattern] })
+      .then(async (granted) => {
         if (!granted) {
-          statusEl.textContent = "Host permission was not granted.";
+          statusEl.textContent = `Can't verify: host permission was not granted for ${normalized}.`;
           statusEl.classList.remove("hidden");
           return;
         }
-      }
-      const res = (await api.runtime.sendMessage({
-        type: "kyverify:ui:enrol-origin",
-        origin: normalized,
-        app: appSelect.value as KyAppId,
-        channel: channelSelect.value as ReleaseChannel,
-      })) as { readonly ok?: boolean; readonly error?: string } | null;
+        const res = (await api.runtime.sendMessage({
+          type: "kyverify:ui:enrol-origin",
+          origin: normalized,
+          app: selectedApp,
+          channel: selectedChannel,
+        })) as { readonly ok?: boolean; readonly error?: string } | null;
 
-      if (res?.ok === true) {
-        originInput.value = "";
-        statusEl.textContent = `Enrolled ${normalized}.`;
+        if (res?.ok === true) {
+          originInput.value = "";
+          statusEl.textContent = `Enrolled ${normalized}.`;
+          statusEl.classList.remove("hidden");
+          await renderSettings();
+        } else {
+          statusEl.textContent = `Failed to enrol: ${res?.error ?? "unknown error"}`;
+          statusEl.classList.remove("hidden");
+        }
+      })
+      .catch(() => {
+        statusEl.textContent = "Can't verify: host permission request failed.";
         statusEl.classList.remove("hidden");
-        await renderSettings();
-      } else {
-        statusEl.textContent = `Failed to enrol: ${res?.error ?? "unknown error"}`;
-        statusEl.classList.remove("hidden");
-      }
-    })();
+      });
   });
 }
 

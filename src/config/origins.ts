@@ -102,7 +102,11 @@ export function normalizeHttpsOrigin(raw: string): string | null {
   if (parsed.pathname !== "/" || parsed.search !== "" || parsed.hash !== "") {
     return null;
   }
-  if (parsed.origin === "null" || parsed.hostname.length === 0) {
+  if (
+    parsed.origin === "null" ||
+    parsed.hostname.length === 0 ||
+    parsed.hostname.includes("*")
+  ) {
     return null;
   }
   return parsed.origin;
@@ -146,7 +150,12 @@ export function extractHttpsOrigin(rawUrl: string): string | null {
   } catch {
     return null;
   }
-  if (parsed.protocol !== "https:" || parsed.origin === "null" || parsed.hostname.length === 0) {
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.origin === "null" ||
+    parsed.hostname.length === 0 ||
+    parsed.hostname.includes("*")
+  ) {
     return null;
   }
   return parsed.origin;
@@ -168,7 +177,7 @@ export function originToMatchPattern(httpsOrigin: string): string | null {
     return null;
   }
   const parsed = new URL(normalized);
-  if (parsed.hostname.length === 0) {
+  if (parsed.hostname.length === 0 || parsed.hostname.includes("*")) {
     return null;
   }
   return `https://${parsed.hostname}/*`;

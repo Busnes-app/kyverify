@@ -27,6 +27,14 @@ export const MISMATCH_ZENTRI_RATE_LIMITED_COPY =
 
 export const SETTINGS_ZENTRI_MANAGED_OFF_COPY = "Your organisation has turned this off.";
 
+export const PERMISSION_MISSING_HEADING = "Can't verify: host permission not granted";
+
+export const PERMISSION_MISSING_COPY =
+  "Zentri Verify does not have browser host permission for this origin, so it cannot enforce or verify page code. Grant host permission for this origin and reload the tab.";
+
+export const PERMISSION_MISSING_TITLE =
+  "Zentri Verify: Can't verify — host permission not granted";
+
 export function getNotVerifiedNoticeCopy(origin: string): string {
   if (isBuiltinHostedOrigin(origin)) {
     return "Code not verified: you're trusting Zentri's server for this page.";

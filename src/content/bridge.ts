@@ -32,24 +32,7 @@ function initBridge(): void {
 
   const api = getExtensionApi();
 
-  // 1. Service worker check at document_start (spec §3).
-  if ("serviceWorker" in navigator && navigator.serviceWorker.controller !== null) {
-    void api.runtime.sendMessage({
-      type: "kyverify:cs:sw-detected",
-      scriptUrl: sanitizeResourcePath(navigator.serviceWorker.controller.scriptURL),
-    });
-  }
-
-  // 2. CSP violation listener (spec §3).
-  document.addEventListener("securitypolicyviolation", (event) => {
-    void api.runtime.sendMessage({
-      type: "kyverify:cs:csp-violation",
-      directive: event.effectiveDirective || event.violatedDirective,
-      blockedUri: sanitizeResourcePath(event.blockedURI),
-    });
-  });
-
-  // 3. bfcache restore check (spec §11).
+  let documentViolated = false;
   let activeBgPort: ExtensionPort | null = null;
   let activePagePort: MessagePort | null = null;
   let verifiedDocumentId: string | null = null;
@@ -64,6 +47,28 @@ function initBridge(): void {
       activePagePort = null;
     }
   };
+
+  // 1. Service worker check at document_start (spec §3).
+  if ("serviceWorker" in navigator && navigator.serviceWorker.controller !== null) {
+    documentViolated = true;
+    void api.runtime.sendMessage({
+      type: "kyverify:cs:sw-detected",
+      scriptUrl: sanitizeResourcePath(navigator.serviceWorker.controller.scriptURL),
+    });
+  }
+
+  // 2. CSP violation listener (spec §3).
+  document.addEventListener("securitypolicyviolation", (event) => {
+    documentViolated = true;
+    closeBridgePorts();
+    void api.runtime.sendMessage({
+      type: "kyverify:cs:csp-violation",
+      directive: event.effectiveDirective || event.violatedDirective,
+      blockedUri: sanitizeResourcePath(event.blockedURI),
+    });
+  });
+
+  // 3. bfcache restore check (spec §11).
 
   window.addEventListener("pageshow", (event) => {
     if (event.persisted) {
@@ -88,7 +93,7 @@ function initBridge(): void {
   let handshakeCompleted = false;
 
   window.addEventListener("message", (event: MessageEvent<unknown>) => {
-    if (handshakeCompleted) {
+    if (handshakeCompleted || documentViolated) {
       return;
     }
 
@@ -106,7 +111,7 @@ function initBridge(): void {
     void api.runtime
       .sendMessage({ type: "kyverify:cs:hello" })
       .then((res) => {
-        if (handshakeCompleted) {
+        if (handshakeCompleted || documentViolated) {
           return;
         }
         const reply = res as {

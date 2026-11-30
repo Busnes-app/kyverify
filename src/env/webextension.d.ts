@@ -185,6 +185,12 @@ export interface WebExtensionApi {
     contains(permissions: { readonly origins?: readonly string[] }): Promise<boolean>;
     request(permissions: { readonly origins?: readonly string[] }): Promise<boolean>;
     remove(permissions: { readonly origins?: readonly string[] }): Promise<boolean>;
+    readonly onAdded?: {
+      addListener(cb: (permissions: { readonly origins?: readonly string[] }) => void): void;
+    };
+    readonly onRemoved?: {
+      addListener(cb: (permissions: { readonly origins?: readonly string[] }) => void): void;
+    };
   };
   readonly scripting?: {
     getRegisteredContentScripts(): Promise<RegisteredContentScript[]>;

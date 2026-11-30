@@ -42,6 +42,13 @@ export type DocumentVerdictState =
       readonly reason: string;
     }
   | {
+      readonly kind: "permission-missing";
+      readonly origin: string;
+      readonly app: KyAppId;
+      readonly channel?: ReleaseChannel;
+      readonly reason: string;
+    }
+  | {
       readonly kind: "mismatch";
       readonly origin: string;
       readonly app: KyAppId;
@@ -76,7 +83,8 @@ export class DocumentVerdictStore {
 
   /**
    * Reset a tab's active document on navigation commit so a prior verdict
-   * can NEVER carry over to a new navigation.
+   * can NEVER carry over to a new navigation. Preserves an early mismatch
+   * recorded at document_start for the exact same (tabId, documentId).
    */
   resetForNavigation(
     key: DocumentKey,
@@ -87,6 +95,11 @@ export class DocumentVerdictStore {
     const prevDocId = this.activeDocByTab.get(key.tabId);
     if (prevDocId !== undefined && prevDocId !== key.documentId) {
       this.byDoc.delete(formatDocumentKey({ tabId: key.tabId, documentId: prevDocId }));
+    }
+    const existingSameDoc = this.byDoc.get(formatDocumentKey(key));
+    if (existingSameDoc?.kind === "mismatch" && existingSameDoc.origin === origin) {
+      this.activeDocByTab.set(key.tabId, key.documentId);
+      return;
     }
     this.setVerdict(
       key,
@@ -166,6 +179,97 @@ export class DocumentVerdictStore {
       }
     }
     return updated;
+  }
+
+  /**
+   * Transition every tracked document on the given origins to "permission-missing"
+   * so missing or revoked host permission immediately revokes any "verified" state.
+   * Returns active tabs and their replacement verdicts for toolbar badge updates.
+   */
+  markPermissionMissingForOrigins(
+    origins: ReadonlySet<string>,
+    reason: string,
+  ): Array<{ readonly tabId: number; readonly verdict: DocumentVerdictState }> {
+    const updated: Array<{ readonly tabId: number; readonly verdict: DocumentVerdictState }> = [];
+    for (const [fullKey, state] of this.byDoc.entries()) {
+      if (!origins.has(state.origin)) {
+        continue;
+      }
+      const replacement: DocumentVerdictState =
+        state.channel !== undefined
+          ? {
+              kind: "permission-missing",
+              origin: state.origin,
+              app: state.app,
+              channel: state.channel,
+              reason,
+            }
+          : {
+              kind: "permission-missing",
+              origin: state.origin,
+              app: state.app,
+              reason,
+            };
+      this.byDoc.set(fullKey, replacement);
+      const colonIdx = fullKey.indexOf(":");
+      const tabId = Number.parseInt(fullKey.slice(0, colonIdx), 10);
+      if (
+        Number.isSafeInteger(tabId) &&
+        this.activeDocByTab.get(tabId) === fullKey.slice(colonIdx + 1)
+      ) {
+        updated.push({ tabId, verdict: replacement });
+      }
+    }
+    return updated;
+  }
+
+  /**
+   * Reset open "permission-missing" verdicts on newly permitted origins to
+   * "unknown" (never "verified") so the user knows to reload under active rules.
+   */
+  resetPermissionMissingForOrigins(
+    origins: ReadonlySet<string>,
+  ): Array<{ readonly tabId: number; readonly verdict: DocumentVerdictState }> {
+    const updated: Array<{ readonly tabId: number; readonly verdict: DocumentVerdictState }> = [];
+    for (const [fullKey, state] of this.byDoc.entries()) {
+      if (state.kind !== "permission-missing" || !origins.has(state.origin)) {
+        continue;
+      }
+      const replacement: DocumentVerdictState =
+        state.channel !== undefined
+          ? {
+              kind: "unknown",
+              origin: state.origin,
+              app: state.app,
+              channel: state.channel,
+            }
+          : {
+              kind: "unknown",
+              origin: state.origin,
+              app: state.app,
+            };
+      this.byDoc.set(fullKey, replacement);
+      const colonIdx = fullKey.indexOf(":");
+      const tabId = Number.parseInt(fullKey.slice(0, colonIdx), 10);
+      if (
+        Number.isSafeInteger(tabId) &&
+        this.activeDocByTab.get(tabId) === fullKey.slice(colonIdx + 1)
+      ) {
+        updated.push({ tabId, verdict: replacement });
+      }
+    }
+    return updated;
+  }
+
+  /**
+   * Return all tracked origins currently held in open verdicts.
+   */
+  getTrackedOrigins(): Set<string> {
+    const origins = new Set<string>();
+    for (const state of this.byDoc.values()) {
+      origins.add(state.origin);
+    }
+    return origins;
   }
 
   /**
