@@ -210,7 +210,10 @@ export class KyVerifyController {
     { readonly documentId: string; readonly sequences: Set<number> }
   >();
   private mainFrameCommitSeqByTab = new Map<number, number>();
-  private supersededChromeNavsByTab = new Map<number, Array<{ readonly url: string }>>();
+  private supersededChromeNavsByTab = new Map<
+    number,
+    Array<{ readonly url: string; readonly requestId: string }>
+  >();
   private supersededFirefoxNavsByTab = new Map<
     number,
     Array<{ readonly url: string; readonly documentId: string }>
@@ -1309,7 +1312,7 @@ export class KyVerifyController {
     const prevPending = this.pendingMainFramePolicyByTab.get(details.tabId);
     if (prevPending !== undefined && prevPending.requestId !== details.requestId) {
       const list = this.supersededChromeNavsByTab.get(details.tabId) ?? [];
-      list.push({ url: prevPending.url });
+      list.push({ url: prevPending.url, requestId: prevPending.requestId });
       if (list.length > 8) {
         list.shift();
       }
@@ -1359,6 +1362,10 @@ export class KyVerifyController {
   }
 
   private observeChromeMainFrameHeaders(details: WebRequestDetails): void {
+    const superseded = this.supersededChromeNavsByTab.get(details.tabId);
+    if (superseded?.some((entry) => entry.requestId === details.requestId) === true) {
+      return;
+    }
     const origin = extractHttpsOrigin(details.url);
     if (origin === null) {
       return;

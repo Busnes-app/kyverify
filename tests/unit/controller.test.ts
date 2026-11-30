@@ -5779,4 +5779,54 @@ test("delayed navigation error for aborted navigation A does not discard newer n
   )) as { readonly verified: boolean };
   assert.equal(ffSameHello.verified, true);
   assert.equal(fakeFf.badgeByTab.get(119), "OK");
+
+  // 5. Delayed onHeadersReceived for superseded navigation A must not overwrite navigation B's policy!
+  await fakeChrome.triggerBeforeRequest({
+    requestId: "req-chrome-stale-hdr-a",
+    url: "https://drive.zentri.me/old-a",
+    tabId: 120,
+    frameId: 0,
+    type: "main_frame",
+  });
+  await fakeChrome.triggerBeforeRequest({
+    requestId: "req-chrome-stale-hdr-b",
+    url: "https://drive.zentri.me/",
+    tabId: 120,
+    frameId: 0,
+    type: "main_frame",
+  });
+  await fakeChrome.triggerHeadersReceived({
+    requestId: "req-chrome-stale-hdr-b",
+    url: "https://drive.zentri.me/",
+    tabId: 120,
+    frameId: 0,
+    type: "main_frame",
+  });
+  // Delayed headers for superseded navigation A arrive AFTER B's headers!
+  await fakeChrome.triggerHeadersReceived({
+    requestId: "req-chrome-stale-hdr-a",
+    url: "https://drive.zentri.me/old-a",
+    tabId: 120,
+    frameId: 0,
+    type: "main_frame",
+  });
+  await chromeCtrl.handleMainFrameCommit({
+    tabId: 120,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+    documentId: "doc-chrome-stale-hdr-b",
+  });
+  const staleHdrHello = (await chromeCtrl.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-chrome-stale-hdr-b",
+      tab: { id: 120, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(staleHdrHello.verified, true);
+  assert.equal(fakeChrome.badgeByTab.get(120), "OK");
 });
