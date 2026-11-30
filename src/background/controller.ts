@@ -123,6 +123,7 @@ interface InstalledOriginPolicy {
 
 interface PendingMainFramePolicy {
   readonly origin: string;
+  readonly url: string;
   readonly requestId: string;
   readonly app: KyAppId | null;
   readonly channel: ReleaseChannel | null;
@@ -197,6 +198,7 @@ export class KyVerifyController {
     {
       readonly documentId: string;
       readonly origin: string;
+      readonly url: string;
       readonly app: KyAppId;
       readonly channel: ReleaseChannel;
       committed: boolean;
@@ -1067,6 +1069,7 @@ export class KyVerifyController {
         this.pendingFirefoxCommitByTab.set(info.tabId, {
           documentId: info.documentId,
           origin: info.origin,
+          url: info.url,
           app: enrolled.app,
           channel: enrolled.channel,
           committed: false,
@@ -1296,6 +1299,7 @@ export class KyVerifyController {
     if (!validInstalled) {
       this.pendingMainFramePolicyByTab.set(details.tabId, {
         origin,
+        url: details.url,
         requestId: details.requestId,
         app: null,
         channel: null,
@@ -1310,6 +1314,7 @@ export class KyVerifyController {
     }
     this.pendingMainFramePolicyByTab.set(details.tabId, {
       origin,
+      url: details.url,
       requestId: details.requestId,
       app: installed.app,
       channel: installed.channel,
@@ -1338,6 +1343,7 @@ export class KyVerifyController {
     if (!validInstalled) {
       this.pendingMainFramePolicyByTab.set(details.tabId, {
         origin,
+        url: details.url,
         requestId: details.requestId,
         app: null,
         channel: null,
@@ -1376,6 +1382,7 @@ export class KyVerifyController {
     // generation (e.g. startup/reload mid-navigation): fail closed.
     this.pendingMainFramePolicyByTab.set(details.tabId, {
       origin,
+      url: details.url,
       requestId: details.requestId,
       app: null,
       channel: null,
@@ -1450,16 +1457,38 @@ export class KyVerifyController {
     readonly tabId: number;
     readonly frameId: number;
     readonly url?: string;
+    readonly documentId?: string;
   }): Promise<void> {
     if (details.frameId !== 0) {
       return;
     }
-    this.pendingMainFramePolicyByTab.delete(details.tabId);
+    const pendingPolicy = this.pendingMainFramePolicyByTab.get(details.tabId);
+    if (
+      pendingPolicy !== undefined &&
+      details.url !== undefined &&
+      pendingPolicy.url === details.url
+    ) {
+      this.pendingMainFramePolicyByTab.delete(details.tabId);
+    }
+
     const pendingCommit = this.pendingFirefoxCommitByTab.get(details.tabId);
-    if (pendingCommit !== undefined && !pendingCommit.committed) {
+    const matchesFirefoxPending =
+      pendingCommit !== undefined &&
+      !pendingCommit.committed &&
+      (details.documentId !== undefined
+        ? pendingCommit.documentId === details.documentId
+        : details.url !== undefined && pendingCommit.url === details.url);
+
+    if (matchesFirefoxPending) {
       this.pendingFirefoxCommitByTab.delete(details.tabId);
-      this.inFlightFirefoxMainFrameByTab.delete(details.tabId);
-      this.firefoxUsedSequencesByTab.delete(details.tabId);
+      const inFlight = this.inFlightFirefoxMainFrameByTab.get(details.tabId);
+      if (inFlight?.documentId === pendingCommit.documentId) {
+        this.inFlightFirefoxMainFrameByTab.delete(details.tabId);
+      }
+      const used = this.firefoxUsedSequencesByTab.get(details.tabId);
+      if (used?.documentId === pendingCommit.documentId) {
+        this.firefoxUsedSequencesByTab.delete(details.tabId);
+      }
       await updateTabBadge(this.api, details.tabId, null);
     }
   }

@@ -5479,3 +5479,145 @@ test("Firefox closes filter with blocked stub and records mismatch if SHA-384 di
     globalThis.crypto.subtle.digest = origDigest;
   }
 });
+
+test("delayed navigation error for aborted navigation A does not discard newer navigation B state on Chrome or Firefox", async () => {
+  const fx = await makeTestTrustFixture();
+  const goodHtml = utf8ToBytes("<!doctype html><html><body>nav-b-valid</body></html>");
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      sequence: 42,
+      min_sequence: 39,
+      htmlBytes: goodHtml,
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  // 1. Chrome: Navigation A starts, Navigation B starts on the same tab, THEN A's delayed error arrives ->
+  // B's pending DNR policy MUST survive and B MUST verify cleanly!
+  const fakeChrome = createFakeExtensionApi({ firefox: false });
+  const chromeCtrl = new KyVerifyController(fakeChrome.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  chromeCtrl.registerListeners();
+  await chromeCtrl.init();
+
+  await fakeChrome.triggerBeforeRequest({
+    requestId: "req-chrome-nav-a",
+    url: "https://drive.zentri.me/aborted-a",
+    tabId: 116,
+    frameId: 0,
+    type: "main_frame",
+  });
+  await fakeChrome.triggerBeforeRequest({
+    requestId: "req-chrome-nav-b",
+    url: "https://drive.zentri.me/",
+    tabId: 116,
+    frameId: 0,
+    type: "main_frame",
+  });
+  await fakeChrome.triggerHeadersReceived({
+    requestId: "req-chrome-nav-b",
+    url: "https://drive.zentri.me/",
+    tabId: 116,
+    frameId: 0,
+    type: "main_frame",
+  });
+
+  // Delayed error for aborted Navigation A arrives AFTER B has started!
+  await chromeCtrl.handleMainFrameError({
+    tabId: 116,
+    frameId: 0,
+    url: "https://drive.zentri.me/aborted-a",
+  });
+
+  await chromeCtrl.handleMainFrameCommit({
+    tabId: 116,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+    documentId: "doc-chrome-nav-b",
+  });
+  const chromeHello = (await chromeCtrl.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-chrome-nav-b",
+      tab: { id: 116, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(chromeHello.verified, true);
+  assert.equal(fakeChrome.badgeByTab.get(116), "OK");
+
+  // 2. Firefox: Navigation A starts, Navigation B starts on the same tab, THEN A's delayed error arrives ->
+  // B's pending filter/commit tracking MUST survive and B MUST verify cleanly!
+  const fakeFf = createFakeExtensionApi({ firefox: true });
+  const ffCtrl = new KyVerifyController(fakeFf.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "firefox", majorVersion: "151" },
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  ffCtrl.registerListeners();
+  await ffCtrl.init();
+
+  await fakeFf.triggerBeforeRequest({
+    requestId: "req-ff-nav-a",
+    url: "https://drive.zentri.me/aborted-a",
+    tabId: 117,
+    frameId: 0,
+    type: "main_frame",
+  });
+  await fakeFf.triggerBeforeRequest({
+    requestId: "req-ff-nav-b",
+    url: "https://drive.zentri.me/",
+    tabId: 117,
+    frameId: 0,
+    type: "main_frame",
+  });
+
+  // Delayed error for aborted Navigation A arrives AFTER B started!
+  await ffCtrl.handleMainFrameError({
+    tabId: 117,
+    frameId: 0,
+    url: "https://drive.zentri.me/aborted-a",
+  });
+
+  const recB = fakeFf.getFilterRecord("req-ff-nav-b");
+  assert.ok(recB);
+  recB.filter.ondata?.({ data: toBufferSource(goodHtml) });
+  recB.filter.onstop?.();
+  await waitForFilterDone(recB);
+
+  await ffCtrl.handleMainFrameCommit({
+    tabId: 117,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+  });
+  const ffHello = (await ffCtrl.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      tab: { id: 117, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(ffHello.verified, true);
+  assert.equal(fakeFf.badgeByTab.get(117), "OK");
+});

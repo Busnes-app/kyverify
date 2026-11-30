@@ -246,6 +246,7 @@ export interface WebExtensionApi {
           readonly tabId: number;
           readonly frameId: number;
           readonly url?: string;
+          readonly documentId?: string;
         }) => void,
       ): void;
     };

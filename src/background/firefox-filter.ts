@@ -55,6 +55,7 @@ export interface FirefoxMainFrameStartParams {
   readonly tabId: number;
   readonly documentId: string;
   readonly origin: string;
+  readonly url: string;
 }
 
 export function replaceSecurityHeaders(
@@ -152,6 +153,7 @@ export function installFirefoxVerifiers(params: {
         tabId: details.tabId,
         documentId: boundDocId,
         origin,
+        url: details.url,
       });
     }
 
@@ -198,6 +200,7 @@ export function installFirefoxVerifiers(params: {
                   tabId: details.tabId,
                   documentId: boundDocId,
                   origin,
+                  url: details.url,
                 });
               }
               return;
@@ -342,6 +345,7 @@ export function installFirefoxVerifiers(params: {
           tabId: details.tabId,
           documentId: boundDocId,
           origin,
+          url: details.url,
         });
       }
       filter.disconnect();
