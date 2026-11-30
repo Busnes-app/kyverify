@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Zentri Verify — Verification Mismatch</title>
+    <link rel="stylesheet" href="common.css" />
+  </head>
+  <body class="page-body">
+    <header class="top-bar">
+      <div class="brand">
+        <img src="../icons/shield-red-32.png" alt="" />
+        <span>Zentri Verify — Verification Mismatch</span>
+      </div>
+      <button id="open-settings" type="button">Settings</button>
+    </header>
+
+    <section id="empty-state" class="card hidden">
+      <h1>No mismatch records</h1>
+      <p class="muted">Zentri Verify has not recorded any verification mismatches in this browser.</p>
+    </section>
+
+    <main id="detail-main" class="hidden">
+      <section class="banner banner-danger">
+        <h1 id="mismatch-title">Verification failed</h1>
+        <p>
+          Zentri Verify blocked unverified code on this tab. Do not enter sensitive information on the
+          affected page until the issue is resolved and the toolbar shield returns to green.
+        </p>
+      </section>
+
+      <section class="card">
+        <h2>Mismatch record</h2>
+        <dl id="record-meta" class="kv"></dl>
+        <div class="spacer">
+          <h3>Affected resources</h3>
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Path</th>
+                <th>Expected</th>
+                <th>Observed</th>
+              </tr>
+            </thead>
+            <tbody id="resources-tbody"></tbody>
+          </table>
+        </div>
+        <div class="row spacer">
+          <button id="export-json" type="button">Export local report (JSON)</button>
+          <span id="enterprise-status" class="muted"></span>
+        </div>
+      </section>
+
+      <section id="zentri-report-card" class="card hidden">
+        <h2 id="zentri-heading"></h2>
+        <p id="zentri-body" class="muted"></p>
+        <pre id="zentri-payload" class="code-block"></pre>
+        <label class="checkbox-row">
+          <input id="remember-choice" type="checkbox" />
+          <span>Remember my choice</span>
+        </label>
+        <div class="row">
+          <button id="send-zentri" class="primary" type="button">Send</button>
+          <button id="decline-zentri" type="button">Don't send</button>
+        </div>
+        <p id="zentri-result" class="spacer hidden"></p>
+      </section>
+    </main>
+
+    <script type="module" src="mismatch.js"></script>
+  </body>
+</html>

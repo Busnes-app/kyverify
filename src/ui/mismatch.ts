@@ -1,0 +1,188 @@
+import { getExtensionApi } from "../background/api.js";
+import { KY_APP_LABELS } from "../config/origins.js";
+import {
+  MISMATCH_ZENTRI_PROMPT_BODY,
+  MISMATCH_ZENTRI_PROMPT_HEADING,
+  MISMATCH_ZENTRI_RATE_LIMITED_COPY,
+  MISMATCH_ZENTRI_SENT_COPY,
+} from "../core/copy.js";
+import type { ManagedConfig } from "../core/managed-config.js";
+import type { LocalMismatchRecord, ZentriReportPayload } from "../core/report.js";
+
+interface MismatchResponse {
+  readonly ok: boolean;
+  readonly record: LocalMismatchRecord | null;
+  readonly managedConfig?: ManagedConfig;
+  readonly zentriEligible?: boolean;
+  readonly previewPayload?: ZentriReportPayload | null;
+}
+
+function addMeta(dl: HTMLElement, label: string, value: string, mono = false): void {
+  const dt = document.createElement("dt");
+  dt.textContent = label;
+  const dd = document.createElement("dd");
+  dd.textContent = value;
+  if (mono) {
+    dd.className = "mono";
+  }
+  dl.appendChild(dt);
+  dl.appendChild(dd);
+}
+
+function downloadLocalRecord(record: LocalMismatchRecord): void {
+  const blob = new Blob([`${JSON.stringify(record, null, 2)}\n`], {
+    type: "application/json",
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `kyverify-mismatch-${record.id}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function initMismatchPage(): Promise<void> {
+  const api = getExtensionApi();
+  document.getElementById("open-settings")?.addEventListener("click", () => {
+    void api.tabs.create({ url: api.runtime.getURL("ui/settings.html") });
+  });
+
+  const params = new URLSearchParams(window.location.search);
+  const id = params.get("id");
+
+  const resp = (await api.runtime.sendMessage({
+    type: "kyverify:ui:get-mismatch",
+    id,
+  })) as MismatchResponse | null;
+
+  const emptyState = document.getElementById("empty-state");
+  const detailMain = document.getElementById("detail-main");
+  if (resp?.ok !== true || resp.record === null) {
+    emptyState?.classList.remove("hidden");
+    return;
+  }
+
+  const record = resp.record;
+  detailMain?.classList.remove("hidden");
+
+  const titleEl = document.getElementById("mismatch-title");
+  if (titleEl) {
+    titleEl.textContent = `Verification failed (${record.kind})`;
+  }
+
+  const metaEl = document.getElementById("record-meta");
+  if (metaEl) {
+    metaEl.textContent = "";
+    addMeta(metaEl, "Origin", record.origin, true);
+    addMeta(metaEl, "App", KY_APP_LABELS[record.app]);
+    addMeta(
+      metaEl,
+      "Release",
+      record.releaseVersion !== null
+        ? `${record.releaseVersion} (${record.channel} #${record.sequence ?? "?"})`
+        : `${record.channel} (no verified release)`,
+    );
+    addMeta(metaEl, "Kind", record.kind, true);
+    addMeta(metaEl, "Reason", record.detail);
+    addMeta(metaEl, "Time (local)", record.createdAt, true);
+  }
+
+  const tbody = document.getElementById("resources-tbody");
+  if (tbody) {
+    tbody.textContent = "";
+    for (const r of record.resources) {
+      const tr = document.createElement("tr");
+      const tdPath = document.createElement("td");
+      tdPath.className = "mono";
+      tdPath.textContent = r.path;
+      const tdExp = document.createElement("td");
+      tdExp.className = "mono";
+      tdExp.textContent = r.expected ?? "—";
+      const tdObs = document.createElement("td");
+      tdObs.className = "mono";
+      tdObs.textContent = r.observed ?? "—";
+      tr.append(tdPath, tdExp, tdObs);
+      tbody.appendChild(tr);
+    }
+  }
+
+  document.getElementById("export-json")?.addEventListener("click", () => {
+    downloadLocalRecord(record);
+  });
+
+  const enterpriseEl = document.getElementById("enterprise-status");
+  if (enterpriseEl && resp.managedConfig?.report_endpoint) {
+    enterpriseEl.textContent = record.enterpriseSent
+      ? "Sent to your organisation's managed report endpoint."
+      : "Configured to report to your organisation's managed endpoint (delivery failed; kept locally).";
+  }
+
+  // Opt-in Zentri security report prompt (ONLY when eligible and not disabled by managed config).
+  const zentriCard = document.getElementById("zentri-report-card");
+  const zentriHeading = document.getElementById("zentri-heading");
+  const zentriBody = document.getElementById("zentri-body");
+  const zentriPayloadEl = document.getElementById("zentri-payload");
+  const rememberBox = document.getElementById("remember-choice") as HTMLInputElement | null;
+  const sendBtn = document.getElementById("send-zentri") as HTMLButtonElement | null;
+  const declineBtn = document.getElementById("decline-zentri") as HTMLButtonElement | null;
+  const resultEl = document.getElementById("zentri-result");
+
+  if (
+    resp.zentriEligible === true &&
+    resp.managedConfig?.zentri_reports !== "off" &&
+    resp.previewPayload !== null &&
+    resp.previewPayload !== undefined &&
+    zentriCard &&
+    zentriHeading &&
+    zentriBody &&
+    zentriPayloadEl
+  ) {
+    zentriCard.classList.remove("hidden");
+    zentriHeading.textContent = MISMATCH_ZENTRI_PROMPT_HEADING;
+    zentriBody.textContent = MISMATCH_ZENTRI_PROMPT_BODY;
+    zentriPayloadEl.textContent = JSON.stringify(resp.previewPayload, null, 2);
+
+    const showStatus = (status: LocalMismatchRecord["zentriStatus"]): void => {
+      if (!resultEl) return;
+      resultEl.classList.remove("hidden");
+      if (status === "sent") {
+        resultEl.textContent = MISMATCH_ZENTRI_SENT_COPY;
+      } else if (status === "rate-limited") {
+        resultEl.textContent = MISMATCH_ZENTRI_RATE_LIMITED_COPY;
+      } else if (status === "declined") {
+        resultEl.textContent = "Report kept locally only.";
+      } else if (status === "failed") {
+        resultEl.textContent = "Could not send report. A local copy stays here.";
+      }
+      if (status === "sent" || status === "rate-limited" || status === "declined") {
+        if (sendBtn) sendBtn.disabled = true;
+        if (declineBtn) declineBtn.disabled = true;
+      }
+    };
+
+    if (record.zentriStatus !== "pending-ask" && record.zentriStatus !== "not-offered") {
+      showStatus(record.zentriStatus);
+    }
+
+    const handleAction = async (action: "send" | "decline"): Promise<void> => {
+      if (sendBtn) sendBtn.disabled = true;
+      if (declineBtn) declineBtn.disabled = true;
+      const out = (await api.runtime.sendMessage({
+        type: "kyverify:ui:respond-zentri-report",
+        id: record.id,
+        action,
+        remember: rememberBox?.checked === true,
+      })) as { readonly ok?: boolean; readonly status?: LocalMismatchRecord["zentriStatus"] } | null;
+      showStatus(out?.status ?? "failed");
+    };
+
+    sendBtn?.addEventListener("click", () => {
+      void handleAction("send");
+    });
+    declineBtn?.addEventListener("click", () => {
+      void handleAction("decline");
+    });
+  }
+}
+
+void initMismatchPage();

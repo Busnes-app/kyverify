@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Zentri Verify — Settings</title>
+    <link rel="stylesheet" href="common.css" />
+  </head>
+  <body class="page-body">
+    <header class="top-bar">
+      <div class="brand">
+        <img src="../icons/shield-grey-32.png" alt="" />
+        <span>Zentri Verify — Settings</span>
+      </div>
+      <span id="version-label" class="muted mono"></span>
+    </header>
+
+    <section id="chrome-limit-card" class="banner banner-warn hidden">
+      <p id="chrome-limit-text"></p>
+    </section>
+
+    <section class="card">
+      <h2>Enrolled origins</h2>
+      <p class="muted">
+        Zentri Verify verifies only enrolled origins. Built-in Zentri origins and Enterprise managed
+        origins cannot be removed here.
+      </p>
+      <table class="data-table spacer">
+        <thead>
+          <tr>
+            <th>Origin</th>
+            <th>App</th>
+            <th>Channel</th>
+            <th>Source</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="origins-tbody"></tbody>
+      </table>
+
+      <form id="add-origin-form" class="row spacer">
+        <input id="origin-input" type="url" placeholder="https://drive.example.com" required />
+        <select id="app-select" aria-label="Application">
+          <option value="kydrive-web">KyDrive web</option>
+          <option value="kypost-web">KyPost web</option>
+          <option value="kymessages-web">KyMessages web</option>
+          <option value="kynotes-web">KyNotes web</option>
+        </select>
+        <select id="channel-select" aria-label="Release channel">
+          <option value="stable">stable</option>
+          <option value="beta">beta</option>
+        </select>
+        <button type="submit" class="primary">Add origin</button>
+      </form>
+      <p id="origin-form-status" class="muted spacer hidden"></p>
+    </section>
+
+    <section class="card">
+      <h2>Mismatch reports to Zentri</h2>
+      <p id="zentri-managed-off" class="muted hidden"></p>
+      <div id="zentri-pref-controls" class="row">
+        <label for="zentri-pref-select">Mismatch reports to Zentri:</label>
+        <select id="zentri-pref-select">
+          <option value="ask">Ask each time</option>
+          <option value="always">Always send</option>
+          <option value="never">Never send</option>
+        </select>
+      </div>
+      <p id="zentri-pref-status" class="muted spacer hidden"></p>
+    </section>
+
+    <section class="card">
+      <h2>Enterprise managed policy</h2>
+      <dl id="managed-meta" class="kv"></dl>
+    </section>
+
+    <section class="card">
+      <h2>Rollback floors (min_sequence)</h2>
+      <dl id="floors-meta" class="kv"></dl>
+    </section>
+
+    <script type="module" src="settings.js"></script>
+  </body>
+</html>

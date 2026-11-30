@@ -1,0 +1,103 @@
+/**
+ * Chrome and Edge declarativeNetRequest (DNR) rule manager (spec §3).
+ *
+ * For every enrolled origin, installs a dynamic modifyHeaders rule that SETS
+ * (replaces) two response headers on main_frame and sub_frame:
+ * - Content-Security-Policy: the verified release manifest's strict CSP
+ *   (or LOCKDOWN_CSP when no valid release is available — fail closed).
+ * - Integrity-Policy: blocked-destinations=(script)
+ */
+
+import type { EnrolledOrigin } from "../config/origins.js";
+import {
+  buildEnforcedCsp,
+  INTEGRITY_POLICY_HEADER_NAME,
+  INTEGRITY_POLICY_HEADER_VALUE,
+  LOCKDOWN_CSP,
+} from "../core/csp.js";
+import type { VerifiedRelease } from "../core/manifest.js";
+import type { DnrRule, WebExtensionApi } from "../env/webextension.d.ts";
+
+const DNR_RULE_BASE_ID = 1000;
+
+/**
+ * Pure builder for deterministic DNR rules (tested directly in unit tests).
+ */
+export function buildDnrRulesForOrigins(params: {
+  readonly enrolledOrigins: ReadonlyMap<string, EnrolledOrigin>;
+  readonly verifiedByOrigin: ReadonlyMap<string, readonly VerifiedRelease[]>;
+}): DnrRule[] {
+  const sortedOrigins = [...params.enrolledOrigins.values()].sort((a, b) =>
+    a.origin.localeCompare(b.origin),
+  );
+
+  const rules: DnrRule[] = [];
+  let nextId = DNR_RULE_BASE_ID;
+
+  for (const enrolled of sortedOrigins) {
+    const verified = params.verifiedByOrigin.get(enrolled.origin) ?? [];
+    const csp =
+      verified.length > 0
+        ? buildEnforcedCsp(
+            verified.map((v) => ({
+              normalizedCsp: v.normalizedCsp,
+              scriptHashes: v.scriptHashes,
+            })),
+          )
+        : LOCKDOWN_CSP;
+
+    const url = new URL(enrolled.origin);
+    // Exact origin urlFilter with anchor `|` so subdomains/ports never collide.
+    const urlFilter = `|${url.origin}/`;
+
+    rules.push({
+      id: nextId,
+      priority: 100,
+      action: {
+        type: "modifyHeaders",
+        responseHeaders: [
+          {
+            header: "Content-Security-Policy",
+            operation: "set",
+            value: csp,
+          },
+          {
+            header: INTEGRITY_POLICY_HEADER_NAME,
+            operation: "set",
+            value: INTEGRITY_POLICY_HEADER_VALUE,
+          },
+        ],
+      },
+      condition: {
+        urlFilter,
+        resourceTypes: ["main_frame", "sub_frame"],
+      },
+    });
+    nextId += 1;
+  }
+
+  return rules;
+}
+
+export async function syncDnrRules(params: {
+  readonly api: WebExtensionApi;
+  readonly enrolledOrigins: ReadonlyMap<string, EnrolledOrigin>;
+  readonly verifiedByOrigin: ReadonlyMap<string, readonly VerifiedRelease[]>;
+}): Promise<void> {
+  const dnr = params.api.declarativeNetRequest;
+  if (dnr === undefined) {
+    return;
+  }
+
+  const existing = await dnr.getDynamicRules();
+  const removeRuleIds = existing.map((r) => r.id);
+  const addRules = buildDnrRulesForOrigins({
+    enrolledOrigins: params.enrolledOrigins,
+    verifiedByOrigin: params.verifiedByOrigin,
+  });
+
+  await dnr.updateDynamicRules({
+    removeRuleIds,
+    addRules,
+  });
+}

@@ -1,0 +1,1024 @@
+/**
+ * Zentri Verify (KyVerify) MV3 background entrypoint (Chrome, Edge, desktop Firefox).
+ */
+
+import {
+  extractHttpsOrigin,
+  isKyAppId,
+  isReleaseChannel,
+  normalizeHttpsOrigin,
+  resolveEnrolledOrigins,
+  type EnrolledOrigin,
+} from "../config/origins.js";
+import {
+  DEFAULT_REPORT_ENDPOINT_PINS,
+  DEFAULT_TRUST_ANCHORS,
+  type ReportEndpointPins,
+} from "../config/pins.js";
+import {
+  authorizeVerifiedPageSender,
+  DocumentVerdictStore,
+  VerbRateLimiter,
+  type DocumentVerdictState,
+  type SenderContext,
+} from "../core/boundary.js";
+import { getVerifiedNoticeCopy } from "../core/copy.js";
+import { classifyResourceType, isPathListedInManifests } from "../core/firefox-verifier.js";
+import { EMPTY_MANAGED_CONFIG, type ManagedConfig } from "../core/managed-config.js";
+import {
+  floorKey,
+  type SignedReleaseEnvelope,
+  type TrustAnchors,
+  type VerifiedRelease,
+} from "../core/manifest.js";
+import {
+  buildZentriReportPayload,
+  generateReportId,
+  isEligibleForZentriReport,
+  sanitizeResourcePath,
+  type LocalMismatchRecord,
+  type MismatchKind,
+  type MismatchResource,
+  type RateLimitEntry,
+  type ZentriReportPreference,
+} from "../core/report.js";
+import type {
+  ExtensionMessageSender,
+  ExtensionPort,
+  WebExtensionApi,
+  WebRequestDetails,
+} from "../env/webextension.d.ts";
+import {
+  parsePagePortRequest,
+  type ExtensionPortResponse,
+  type VerifiedPageStatus,
+} from "../protocol/notice-contract.js";
+import { detectBrowserInfo, getExtensionApi } from "./api.js";
+import {
+  MISMATCH_NOTIFICATION_PREFIX,
+  showMismatchNotification,
+  updateTabBadge,
+} from "./badge.js";
+import { syncDnrRules } from "./dnr.js";
+import { installFirefoxVerifiers } from "./firefox-filter.js";
+import { fetchAndVerifyReleasesForOrigin } from "./manifest-fetcher.js";
+import { sendEnterpriseReport, sendOptInZentriReport } from "./reporting.js";
+import {
+  loadManagedConfig,
+  loadPersistedState,
+  saveCachedEnvelopes,
+  saveFirstRunDismissed,
+  saveFloors,
+  saveMismatchRecords,
+  saveUserOrigins,
+  saveZentriPreference,
+  saveZentriRateHistory,
+} from "./storage.js";
+import {
+  clearOriginServiceWorkersAndCache,
+  syncEnrolledContentScripts,
+} from "./sw-cache.js";
+
+const PAGE_PORT_NAME = "kyverify-page-bridge";
+const VERB_RATE_LIMIT_MAX = 60;
+const VERB_RATE_LIMIT_WINDOW_MS = 60_000;
+
+interface OriginVerificationSummary {
+  readonly accepted: readonly VerifiedRelease[];
+  readonly outdatedFloor?: { readonly sequence: number; readonly effectiveFloor: number };
+  readonly lastFailure?: { readonly kind: MismatchKind; readonly reason: string };
+}
+
+class KyVerifyController {
+  private readonly verdicts = new DocumentVerdictStore();
+  private readonly verbLimiter = new VerbRateLimiter(VERB_RATE_LIMIT_MAX, VERB_RATE_LIMIT_WINDOW_MS);
+  private readonly browserInfo = detectBrowserInfo();
+  private readonly isFirefox = this.browserInfo.name === "firefox";
+
+  private managedConfig: ManagedConfig = EMPTY_MANAGED_CONFIG;
+  private userOrigins: EnrolledOrigin[] = [];
+  private enrolledOrigins = new Map<string, EnrolledOrigin>();
+  private floors: Record<string, number> = {};
+  private highestSeen: Record<string, number> = {};
+  private cachedEnvelopes: Record<string, readonly SignedReleaseEnvelope[]> = {};
+  private verifiedByOrigin = new Map<string, readonly VerifiedRelease[]>();
+  private summaryByOrigin = new Map<string, OriginVerificationSummary>();
+  private mismatchRecords: LocalMismatchRecord[] = [];
+  private zentriPreference: ZentriReportPreference = "ask";
+  private zentriRateHistory: RateLimitEntry[] = [];
+  private firstRunDismissed = false;
+  private firefoxSpkiBroken = false;
+  private initialized = false;
+  private navCounter = 0;
+
+  constructor(
+    private readonly api: WebExtensionApi,
+    private readonly trustAnchors: TrustAnchors = DEFAULT_TRUST_ANCHORS,
+    private readonly reportPins: ReportEndpointPins = DEFAULT_REPORT_ENDPOINT_PINS,
+  ) {}
+
+  async init(): Promise<void> {
+    if (this.initialized) {
+      return;
+    }
+    this.initialized = true;
+
+    const [persisted, managed] = await Promise.all([
+      loadPersistedState(this.api),
+      loadManagedConfig(this.api),
+    ]);
+
+    this.managedConfig = managed;
+    this.userOrigins = [...persisted.userOrigins];
+    this.floors = { ...persisted.floors };
+    this.highestSeen = { ...persisted.highestSeen };
+    this.cachedEnvelopes = { ...persisted.cachedEnvelopes };
+    this.mismatchRecords = [...persisted.mismatchRecords];
+    this.zentriPreference = persisted.zentriPreference;
+    this.zentriRateHistory = [...persisted.zentriRateHistory];
+    this.firstRunDismissed = persisted.firstRunDismissed;
+
+    this.enrolledOrigins = resolveEnrolledOrigins(this.managedConfig.origins, this.userOrigins);
+
+    await this.refreshAllOrigins();
+    await syncEnrolledContentScripts(this.api, this.enrolledOrigins);
+    await syncDnrRules({
+      api: this.api,
+      enrolledOrigins: this.enrolledOrigins,
+      verifiedByOrigin: this.verifiedByOrigin,
+    });
+  }
+
+  private async refreshAllOrigins(): Promise<void> {
+    const origins = [...this.enrolledOrigins.values()];
+    for (const enrolled of origins) {
+      await this.refreshOrigin(enrolled);
+    }
+    await saveFloors(this.api, this.floors, this.highestSeen);
+    await saveCachedEnvelopes(this.api, this.cachedEnvelopes);
+  }
+
+  private async refreshOrigin(enrolled: EnrolledOrigin): Promise<void> {
+    const key = floorKey(enrolled.app, enrolled.channel);
+    const prevAccepted = this.verifiedByOrigin.get(enrolled.origin) ?? [];
+    const prevSeqs = prevAccepted.map((v) => v.manifest.sequence).join(",");
+
+    const result = await fetchAndVerifyReleasesForOrigin({
+      enrolled,
+      trustAnchors: this.trustAnchors,
+      currentFloor: this.floors[key] ?? 0,
+      currentHighestSeen: this.highestSeen[key] ?? 0,
+      cachedEnvelopes: this.cachedEnvelopes[key] ?? [],
+    });
+
+    this.floors[key] = Math.max(this.floors[key] ?? 0, result.updatedFloor);
+    this.highestSeen[key] = Math.max(this.highestSeen[key] ?? 0, result.highestSeenSequence);
+    this.verifiedByOrigin.set(enrolled.origin, result.accepted);
+    if (result.acceptedEnvelopes.length > 0) {
+      this.cachedEnvelopes[key] = result.acceptedEnvelopes;
+    }
+
+    const rollbackFailure = result.failures.find((f) => f.kind === "rollback-below-floor");
+    const firstFailure = result.failures[0];
+    const summary: {
+      accepted: readonly VerifiedRelease[];
+      outdatedFloor?: { readonly sequence: number; readonly effectiveFloor: number };
+      lastFailure?: { readonly kind: MismatchKind; readonly reason: string };
+    } = { accepted: result.accepted };
+
+    if (
+      result.accepted.length === 0 &&
+      rollbackFailure !== undefined &&
+      rollbackFailure.sequence !== undefined &&
+      rollbackFailure.effectiveFloor !== undefined
+    ) {
+      summary.outdatedFloor = {
+        sequence: rollbackFailure.sequence,
+        effectiveFloor: rollbackFailure.effectiveFloor,
+      };
+    } else if (result.accepted.length === 0) {
+      summary.lastFailure =
+        firstFailure !== undefined
+          ? { kind: firstFailure.kind as MismatchKind, reason: firstFailure.reason }
+          : { kind: "missing-manifest", reason: "no-verified-release-available" };
+    }
+
+    this.summaryByOrigin.set(enrolled.origin, summary);
+
+    // Spec §3: clear service workers and HTTP cache whenever the accepted release set changes.
+    const nextSeqs = result.accepted.map((v) => v.manifest.sequence).join(",");
+    if (prevSeqs !== nextSeqs) {
+      await clearOriginServiceWorkersAndCache(this.api, [enrolled.origin]);
+    }
+  }
+
+  private nextDocId(tabId: number, documentId?: string): string {
+    if (documentId !== undefined && documentId.length > 0) {
+      return documentId;
+    }
+    this.navCounter += 1;
+    return `nav-${tabId}-${this.navCounter}`;
+  }
+
+  private async recordMismatch(params: {
+    readonly tabId: number;
+    readonly documentId: string;
+    readonly origin: string;
+    readonly kind: MismatchKind;
+    readonly resources: readonly MismatchResource[];
+    readonly reason: string;
+  }): Promise<LocalMismatchRecord> {
+    const enrolled = this.enrolledOrigins.get(params.origin);
+    const app = enrolled?.app ?? "kydrive-web";
+    const channel = enrolled?.channel ?? "stable";
+    const accepted = this.verifiedByOrigin.get(params.origin) ?? [];
+    const primaryRelease = accepted[0];
+
+    const recordId = generateReportId();
+    const baseRecord: LocalMismatchRecord = {
+      id: recordId,
+      origin: params.origin,
+      app,
+      channel,
+      releaseVersion: primaryRelease?.manifest.version ?? null,
+      sequence: primaryRelease?.manifest.sequence ?? null,
+      kind: params.kind,
+      resources: params.resources.map((r) => {
+        const clean: { path: string; expected?: string; observed?: string } = {
+          path: sanitizeResourcePath(r.path),
+        };
+        if (r.expected !== undefined) {
+          clean.expected = r.expected;
+        }
+        if (r.observed !== undefined) {
+          clean.observed = r.observed;
+        }
+        return clean;
+      }),
+      detail: params.reason,
+      officialKyRelease: primaryRelease?.officialKyRelease ?? false,
+      createdAt: new Date().toISOString(),
+      enterpriseSent: false,
+      zentriStatus: "not-offered",
+    };
+
+    const verdict: DocumentVerdictState = {
+      kind: "mismatch",
+      origin: params.origin,
+      app,
+      mismatchKind: params.kind,
+      recordId,
+      reason: params.reason,
+    };
+    this.verdicts.setVerdict({ tabId: params.tabId, documentId: params.documentId }, verdict);
+    await updateTabBadge(this.api, params.tabId, verdict);
+    await showMismatchNotification(this.api, recordId, params.origin, params.kind);
+
+    // 1. Enterprise admin endpoint (automatic when managed report_endpoint is set).
+    const enterpriseSent = await sendEnterpriseReport({
+      record: baseRecord,
+      managedConfig: this.managedConfig,
+    });
+
+    // 2. Opt-in Zentri report eligibility & automatic send only if user chose "always".
+    const fk = floorKey(app, channel);
+    const highestSeq = this.highestSeen[fk] ?? null;
+    const eligibility = isEligibleForZentriReport({
+      record: baseRecord,
+      managedConfig: this.managedConfig,
+      highestSeenSequence: highestSeq,
+    });
+
+    let zentriStatus: LocalMismatchRecord["zentriStatus"] = "not-offered";
+    if (eligibility.eligible) {
+      if (this.zentriPreference === "never") {
+        zentriStatus = "declined";
+      } else if (this.zentriPreference === "always") {
+        const outcome = await sendOptInZentriReport({
+          record: baseRecord,
+          managedConfig: this.managedConfig,
+          highestSeenSequence: highestSeq,
+          rateHistory: this.zentriRateHistory,
+          pins: this.reportPins,
+          kyverifyVersion: this.api.runtime.getManifest().version,
+          browserName: this.browserInfo.name,
+          browserVersion: this.browserInfo.majorVersion,
+          spkiPinBroken: this.firefoxSpkiBroken,
+        });
+        if (outcome.status === "sent") {
+          this.zentriRateHistory = [...outcome.updatedHistory];
+          await saveZentriRateHistory(this.api, this.zentriRateHistory);
+          zentriStatus = "sent";
+        } else if (outcome.status === "rate-limited") {
+          this.zentriRateHistory = [...outcome.updatedHistory];
+          await saveZentriRateHistory(this.api, this.zentriRateHistory);
+          zentriStatus = "rate-limited";
+        } else if (outcome.status === "failed") {
+          zentriStatus = "failed";
+        } else {
+          zentriStatus = "not-offered";
+        }
+      } else {
+        zentriStatus = "pending-ask";
+      }
+    }
+
+    const finalRecord: LocalMismatchRecord = {
+      ...baseRecord,
+      enterpriseSent,
+      zentriStatus,
+    };
+    this.mismatchRecords = [finalRecord, ...this.mismatchRecords].slice(0, 100);
+    await saveMismatchRecords(this.api, this.mismatchRecords);
+    return finalRecord;
+  }
+
+  private buildSenderContext(sender: ExtensionMessageSender): SenderContext {
+    const senderOrigin =
+      sender.origin ?? (sender.url !== undefined ? extractHttpsOrigin(sender.url) ?? undefined : undefined);
+    return {
+      extensionId: this.api.runtime.id,
+      senderId: sender.id,
+      senderOrigin,
+      frameId: sender.frameId,
+      tabId: sender.tab?.id,
+      documentId: sender.documentId,
+      requireDocumentId: !this.isFirefox,
+    };
+  }
+
+  private isPrivilegedExtensionUiSender(sender: ExtensionMessageSender): boolean {
+    if (sender.id !== this.api.runtime.id) {
+      return false;
+    }
+    const uiPrefix = this.api.runtime.getURL("ui/");
+    return typeof sender.url === "string" && sender.url.startsWith(uiPrefix);
+  }
+
+  private buildVerifiedPageStatus(
+    verdict: Extract<DocumentVerdictState, { readonly kind: "verified" }>,
+  ): VerifiedPageStatus {
+    return {
+      verified: true,
+      browser: this.browserInfo.name,
+      app: verdict.app,
+      version: verdict.version,
+      channel: verdict.channel,
+      sequence: verdict.sequence,
+      commit: verdict.commit,
+      noticeCopy: getVerifiedNoticeCopy(this.browserInfo.name),
+      chromeHtmlCssLimit: this.browserInfo.name !== "firefox",
+    };
+  }
+
+  registerListeners(): void {
+    this.api.runtime.onInstalled.addListener(() => {
+      void this.init();
+    });
+    this.api.runtime.onStartup.addListener(() => {
+      void this.init();
+    });
+
+    this.api.tabs.onRemoved.addListener((tabId) => {
+      this.verdicts.clearTab(tabId);
+      this.verbLimiter.clearTab(tabId);
+    });
+
+    // Live managed policy reload when Enterprise policy updates.
+    this.api.storage.onChanged.addListener((_changes, areaName) => {
+      if (areaName === "managed") {
+        void (async () => {
+          await this.init();
+          this.managedConfig = await loadManagedConfig(this.api);
+          this.enrolledOrigins = resolveEnrolledOrigins(
+            this.managedConfig.origins,
+            this.userOrigins,
+          );
+          await this.refreshAllOrigins();
+          await syncEnrolledContentScripts(this.api, this.enrolledOrigins);
+          await syncDnrRules({
+            api: this.api,
+            enrolledOrigins: this.enrolledOrigins,
+            verifiedByOrigin: this.verifiedByOrigin,
+          });
+        })();
+      }
+    });
+
+    // Clicking a mismatch notification opens Zentri Verify's mismatch page.
+    this.api.notifications?.onClicked.addListener((notificationId) => {
+      if (!notificationId.startsWith(MISMATCH_NOTIFICATION_PREFIX)) {
+        return;
+      }
+      const recordId = notificationId.slice(MISMATCH_NOTIFICATION_PREFIX.length);
+      const url = this.api.runtime.getURL(`ui/mismatch.html?id=${encodeURIComponent(recordId)}`);
+      void this.api.tabs.create({ url });
+    });
+
+    // Per-document navigation reset.
+    this.api.webNavigation?.onCommitted.addListener((details) => {
+      if (details.frameId !== 0) {
+        return;
+      }
+      void this.handleMainFrameCommit(details);
+    });
+
+    // Install Firefox response body verifier OR Chrome/Edge webRequest observer.
+    const firefoxInstalled = installFirefoxVerifiers({
+      api: this.api,
+      getEnrolledOrigin: (origin) => this.enrolledOrigins.get(origin),
+      getVerifiedReleases: (origin) => this.verifiedByOrigin.get(origin) ?? [],
+      getActiveDocumentId: (tabId) =>
+        this.verdicts.getActiveDocumentId(tabId) ?? this.nextDocId(tabId),
+      onMismatch: (info) => {
+        const res: { path: string; expected?: string; observed?: string } = {
+          path: info.path,
+        };
+        if (info.expectedHash !== undefined) {
+          res.expected = info.expectedHash;
+        }
+        if (info.observedHash !== undefined) {
+          res.observed = info.observedHash;
+        }
+        void this.recordMismatch({
+          tabId: info.tabId,
+          documentId: info.documentId,
+          origin: info.origin,
+          kind: info.kind,
+          resources: [res],
+          reason: info.reason,
+        });
+      },
+      onMainFrameVerified: (info) => {
+        const existing = this.verdicts.getVerdict({
+          tabId: info.tabId,
+          documentId: info.documentId,
+        });
+        if (existing?.kind === "mismatch") {
+          return;
+        }
+        const v: DocumentVerdictState = {
+          kind: "verified",
+          origin: info.origin,
+          app: info.matchedRelease.manifest.app,
+          version: info.matchedRelease.manifest.version,
+          channel: info.matchedRelease.manifest.channel,
+          sequence: info.matchedRelease.manifest.sequence,
+          commit: info.matchedRelease.manifest.source.commit,
+          officialKyRelease: info.matchedRelease.officialKyRelease,
+        };
+        this.verdicts.setVerdict({ tabId: info.tabId, documentId: info.documentId }, v);
+        void updateTabBadge(this.api, info.tabId, v);
+      },
+      reportEndpointUrl: this.reportPins.endpointUrl,
+      reportSpkiPins: this.reportPins.spkiSha256Pins,
+      onReportSpkiMismatch: () => {
+        this.firefoxSpkiBroken = true;
+      },
+    });
+
+    if (!firefoxInstalled && this.api.webRequest !== undefined) {
+      // Chrome / Edge: observe executable requests on enrolled origins for unlisted paths.
+      this.api.webRequest.onBeforeRequest.addListener(
+        (details: WebRequestDetails) => {
+          this.handleChromeRequestObserve(details);
+        },
+        { urls: ["https://*/*"] },
+      );
+    }
+
+    // Content script + extension UI messages.
+    this.api.runtime.onMessage.addListener((message, sender, sendResponse) => {
+      void this.handleMessage(message, sender).then(sendResponse);
+      return true;
+    });
+
+    // Private port from content script to background.
+    this.api.runtime.onConnect.addListener((port) => {
+      this.handlePortConnect(port);
+    });
+  }
+
+  private async handleMainFrameCommit(details: {
+    readonly tabId: number;
+    readonly frameId: number;
+    readonly url: string;
+    readonly documentId?: string;
+  }): Promise<void> {
+    await this.init();
+    const origin = extractHttpsOrigin(details.url);
+    if (origin === null) {
+      this.verdicts.clearTab(details.tabId);
+      await updateTabBadge(this.api, details.tabId, null);
+      return;
+    }
+
+    const enrolled = this.enrolledOrigins.get(origin);
+    if (enrolled === undefined) {
+      this.verdicts.clearTab(details.tabId);
+      await updateTabBadge(this.api, details.tabId, null);
+      return;
+    }
+
+    const docId = this.nextDocId(details.tabId, details.documentId);
+    this.verdicts.resetForNavigation({ tabId: details.tabId, documentId: docId }, origin, enrolled.app);
+
+    // On Firefox, filterResponseData sets the verified verdict after hashing the main document bytes.
+    if (this.isFirefox) {
+      return;
+    }
+
+    const summary = this.summaryByOrigin.get(origin);
+    const accepted = summary?.accepted ?? [];
+    if (accepted.length === 0) {
+      if (summary?.outdatedFloor !== undefined) {
+        const outdated: DocumentVerdictState = {
+          kind: "outdated-release",
+          origin,
+          app: enrolled.app,
+          channel: enrolled.channel,
+          sequence: summary.outdatedFloor.sequence,
+          effectiveFloor: summary.outdatedFloor.effectiveFloor,
+          reason: `release sequence ${summary.outdatedFloor.sequence} is below floor ${summary.outdatedFloor.effectiveFloor}`,
+        };
+        this.verdicts.setVerdict({ tabId: details.tabId, documentId: docId }, outdated);
+        await updateTabBadge(this.api, details.tabId, outdated);
+        return;
+      }
+      const failKind = summary?.lastFailure?.kind ?? "missing-manifest";
+      const failReason = summary?.lastFailure?.reason ?? "no-verified-release";
+      await this.recordMismatch({
+        tabId: details.tabId,
+        documentId: docId,
+        origin,
+        kind: failKind,
+        resources: [{ path: sanitizeResourcePath(details.url) }],
+        reason: failReason,
+      });
+      return;
+    }
+
+    const docPath = sanitizeResourcePath(details.url);
+    const pathAllowed = isPathListedInManifests(
+      "main_frame",
+      docPath,
+      accepted.map((a) => a.manifest),
+    );
+    if (!pathAllowed) {
+      await this.recordMismatch({
+        tabId: details.tabId,
+        documentId: docId,
+        origin,
+        kind: "unlisted-path",
+        resources: [{ path: docPath }],
+        reason: `unlisted document path ${docPath}`,
+      });
+      return;
+    }
+
+    const primary = accepted[0];
+    if (primary === undefined) {
+      return;
+    }
+    const verified: DocumentVerdictState = {
+      kind: "verified",
+      origin,
+      app: primary.manifest.app,
+      version: primary.manifest.version,
+      channel: primary.manifest.channel,
+      sequence: primary.manifest.sequence,
+      commit: primary.manifest.source.commit,
+      officialKyRelease: primary.officialKyRelease,
+    };
+    this.verdicts.setVerdict({ tabId: details.tabId, documentId: docId }, verified);
+    await updateTabBadge(this.api, details.tabId, verified);
+  }
+
+  private handleChromeRequestObserve(details: WebRequestDetails): void {
+    if (details.tabId < 0) {
+      return;
+    }
+    const origin = extractHttpsOrigin(details.url);
+    if (origin === null) {
+      return;
+    }
+    if (this.enrolledOrigins.get(origin) === undefined) {
+      return;
+    }
+    const resourceType = classifyResourceType(details.type, details.url);
+    if (resourceType === null || resourceType === "main_frame" || resourceType === "sub_frame") {
+      return;
+    }
+    // On Chrome/Edge, check executable resources (scripts, workers, objects, wasm) against manifest paths.
+    if (
+      resourceType !== "script" &&
+      resourceType !== "worker" &&
+      resourceType !== "object" &&
+      resourceType !== "wasm"
+    ) {
+      return;
+    }
+
+    const accepted = this.verifiedByOrigin.get(origin) ?? [];
+    const listed = isPathListedInManifests(
+      resourceType,
+      details.url,
+      accepted.map((a) => a.manifest),
+    );
+    if (!listed) {
+      const docId = details.documentId ?? this.verdicts.getActiveDocumentId(details.tabId);
+      if (docId === null) {
+        return;
+      }
+      const kind: MismatchKind =
+        resourceType === "worker" || resourceType === "object"
+          ? "csp-violation"
+          : "unlisted-path";
+      void this.recordMismatch({
+        tabId: details.tabId,
+        documentId: docId,
+        origin,
+        kind,
+        resources: [{ path: sanitizeResourcePath(details.url) }],
+        reason: `unlisted ${resourceType} request`,
+      });
+    }
+  }
+
+  private handlePortConnect(port: ExtensionPort): void {
+    if (port.name !== PAGE_PORT_NAME || port.sender === undefined) {
+      port.disconnect();
+      return;
+    }
+    const senderCtx = this.buildSenderContext(port.sender);
+    const auth = authorizeVerifiedPageSender({
+      sender: senderCtx,
+      enrolledOrigins: this.enrolledOrigins,
+      verdicts: this.verdicts,
+    });
+    if (!auth.ok) {
+      port.disconnect();
+      return;
+    }
+
+    port.onMessage.addListener((rawMsg) => {
+      // Re-check document verdict on EVERY message (spec §6).
+      const reauth = authorizeVerifiedPageSender({
+        sender: senderCtx,
+        enrolledOrigins: this.enrolledOrigins,
+        verdicts: this.verdicts,
+      });
+      if (!reauth.ok) {
+        port.disconnect();
+        return;
+      }
+
+      const req = parsePagePortRequest(rawMsg);
+      if (req === null) {
+        return;
+      }
+      if (!this.verbLimiter.allow(reauth.tabId, req.verb, Date.now())) {
+        const resp: ExtensionPortResponse = { id: req.id, ok: false, error: "rate-limited" };
+        port.postMessage(resp);
+        return;
+      }
+
+      const resp: ExtensionPortResponse = {
+        id: req.id,
+        ok: true,
+        status: this.buildVerifiedPageStatus(reauth.verdict),
+      };
+      port.postMessage(resp);
+    });
+  }
+
+  private async handleMessage(
+    raw: unknown,
+    sender: ExtensionMessageSender,
+  ): Promise<unknown> {
+    await this.init();
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+      return { ok: false, error: "invalid-message" };
+    }
+    const msg = raw as Record<string, unknown>;
+    const type = msg["type"];
+    if (typeof type !== "string") {
+      return { ok: false, error: "missing-type" };
+    }
+
+    // 1. Messages from isolated-world content script on enrolled origins.
+    if (type.startsWith("kyverify:cs:")) {
+      const ctx = this.buildSenderContext(sender);
+      if (
+        ctx.senderId !== ctx.extensionId ||
+        ctx.frameId !== 0 ||
+        ctx.tabId === undefined ||
+        ctx.senderOrigin === undefined ||
+        !this.enrolledOrigins.has(ctx.senderOrigin)
+      ) {
+        return { ok: false, error: "unauthorized-sender" };
+      }
+
+      const docId = ctx.documentId ?? this.verdicts.getActiveDocumentId(ctx.tabId);
+
+      if (type === "kyverify:cs:hello") {
+        const auth = authorizeVerifiedPageSender({
+          sender: ctx,
+          enrolledOrigins: this.enrolledOrigins,
+          verdicts: this.verdicts,
+        });
+        if (!auth.ok) {
+          return { ok: false, verified: false };
+        }
+        return { ok: true, verified: true, status: this.buildVerifiedPageStatus(auth.verdict) };
+      }
+
+      if (type === "kyverify:cs:sw-detected" && docId !== null) {
+        await this.recordMismatch({
+          tabId: ctx.tabId,
+          documentId: docId,
+          origin: ctx.senderOrigin,
+          kind: "service-worker-controlled",
+          resources: [{ path: sanitizeResourcePath(String(msg["scriptUrl"] ?? "/")) }],
+          reason: "page is controlled by a service worker",
+        });
+        return { ok: true };
+      }
+
+      if (type === "kyverify:cs:csp-violation" && docId !== null) {
+        const blockedPath = sanitizeResourcePath(String(msg["blockedUri"] ?? "/"));
+        const directive = String(msg["directive"] ?? "unknown").slice(0, 64);
+        await this.recordMismatch({
+          tabId: ctx.tabId,
+          documentId: docId,
+          origin: ctx.senderOrigin,
+          kind: "csp-violation",
+          resources: [{ path: blockedPath }],
+          reason: `CSP violation in ${directive}`,
+        });
+        return { ok: true };
+      }
+
+      if (type === "kyverify:cs:bfcache-restore") {
+        const auth = authorizeVerifiedPageSender({
+          sender: ctx,
+          enrolledOrigins: this.enrolledOrigins,
+          verdicts: this.verdicts,
+        });
+        return { ok: true, verified: auth.ok };
+      }
+
+      return { ok: false, error: "unknown-cs-message" };
+    }
+
+    // 2. Privileged messages from KyVerify's own extension UI pages ONLY.
+    if (!this.isPrivilegedExtensionUiSender(sender)) {
+      return { ok: false, error: "forbidden" };
+    }
+
+    return this.handleUiMessage(type, msg);
+  }
+
+  private async handleUiMessage(
+    type: string,
+    msg: Record<string, unknown>,
+  ): Promise<unknown> {
+    switch (type) {
+      case "kyverify:ui:get-popup-state": {
+        const tabs = await this.api.tabs.query({ active: true, currentWindow: true });
+        const activeTab = tabs[0];
+        const tabId = activeTab?.id ?? -1;
+        const tabUrl = activeTab?.url ?? "";
+        const origin = extractHttpsOrigin(tabUrl);
+        const enrolled = origin !== null ? this.enrolledOrigins.get(origin) ?? null : null;
+        const verdict = tabId >= 0 ? this.verdicts.getActiveTabVerdict(tabId) : null;
+        return {
+          ok: true,
+          browser: this.browserInfo,
+          version: this.api.runtime.getManifest().version,
+          origin,
+          enrolled,
+          verdict,
+          firstRunDismissed: this.firstRunDismissed,
+          managedConfig: this.managedConfig,
+        };
+      }
+
+      case "kyverify:ui:dismiss-first-run": {
+        this.firstRunDismissed = true;
+        await saveFirstRunDismissed(this.api, true);
+        return { ok: true };
+      }
+
+      case "kyverify:ui:get-settings-state": {
+        return {
+          ok: true,
+          browser: this.browserInfo,
+          version: this.api.runtime.getManifest().version,
+          enrolledOrigins: [...this.enrolledOrigins.values()],
+          managedConfig: this.managedConfig,
+          zentriPreference: this.zentriPreference,
+          floors: this.floors,
+          mismatchRecords: this.mismatchRecords,
+        };
+      }
+
+      case "kyverify:ui:enrol-origin": {
+        const originRaw = msg["origin"];
+        const appRaw = msg["app"];
+        const channelRaw = msg["channel"] ?? "stable";
+        if (
+          typeof originRaw !== "string" ||
+          !isKyAppId(appRaw) ||
+          !isReleaseChannel(channelRaw)
+        ) {
+          return { ok: false, error: "invalid-enrolment-params" };
+        }
+        const normalized = normalizeHttpsOrigin(originRaw);
+        if (normalized === null) {
+          return { ok: false, error: "origin-must-be-https" };
+        }
+        const existing = this.enrolledOrigins.get(normalized);
+        if (existing !== undefined && existing.source !== "user") {
+          return { ok: false, error: "origin-controlled-by-builtin-or-policy" };
+        }
+        if (this.api.permissions !== undefined) {
+          const hasPerm = await this.api.permissions.contains({ origins: [`${normalized}/*`] });
+          if (!hasPerm) {
+            return { ok: false, error: "host-permission-not-granted" };
+          }
+        }
+        const entry: EnrolledOrigin = {
+          origin: normalized,
+          app: appRaw,
+          channel: channelRaw,
+          source: "user",
+        };
+        this.userOrigins = [
+          ...this.userOrigins.filter((o) => o.origin !== normalized),
+          entry,
+        ];
+        await saveUserOrigins(this.api, this.userOrigins);
+        this.enrolledOrigins = resolveEnrolledOrigins(this.managedConfig.origins, this.userOrigins);
+
+        // Spec §3: clear service workers and HTTP cache on enrolment.
+        await clearOriginServiceWorkersAndCache(this.api, [normalized]);
+        await this.refreshOrigin(entry);
+        await saveFloors(this.api, this.floors, this.highestSeen);
+        await saveCachedEnvelopes(this.api, this.cachedEnvelopes);
+        await syncEnrolledContentScripts(this.api, this.enrolledOrigins);
+        await syncDnrRules({
+          api: this.api,
+          enrolledOrigins: this.enrolledOrigins,
+          verifiedByOrigin: this.verifiedByOrigin,
+        });
+        return { ok: true, entry };
+      }
+
+      case "kyverify:ui:remove-origin": {
+        const originRaw = msg["origin"];
+        if (typeof originRaw !== "string") {
+          return { ok: false, error: "invalid-origin" };
+        }
+        const normalized = normalizeHttpsOrigin(originRaw);
+        if (normalized === null) {
+          return { ok: false, error: "invalid-origin" };
+        }
+        this.userOrigins = this.userOrigins.filter((o) => o.origin !== normalized);
+        await saveUserOrigins(this.api, this.userOrigins);
+        this.enrolledOrigins = resolveEnrolledOrigins(this.managedConfig.origins, this.userOrigins);
+        this.verifiedByOrigin.delete(normalized);
+        this.summaryByOrigin.delete(normalized);
+        await syncEnrolledContentScripts(this.api, this.enrolledOrigins);
+        await syncDnrRules({
+          api: this.api,
+          enrolledOrigins: this.enrolledOrigins,
+          verifiedByOrigin: this.verifiedByOrigin,
+        });
+        return { ok: true };
+      }
+
+      case "kyverify:ui:set-zentri-preference": {
+        if (this.managedConfig.zentri_reports === "off") {
+          return { ok: false, error: "managed-disabled" };
+        }
+        const pref = msg["preference"];
+        if (pref !== "ask" && pref !== "always" && pref !== "never") {
+          return { ok: false, error: "invalid-preference" };
+        }
+        this.zentriPreference = pref;
+        await saveZentriPreference(this.api, pref);
+        return { ok: true };
+      }
+
+      case "kyverify:ui:get-mismatch": {
+        const recordId = typeof msg["id"] === "string" ? msg["id"] : null;
+        const record =
+          recordId !== null
+            ? this.mismatchRecords.find((r) => r.id === recordId) ?? this.mismatchRecords[0] ?? null
+            : this.mismatchRecords[0] ?? null;
+        if (record === null) {
+          return { ok: true, record: null, records: this.mismatchRecords };
+        }
+        const fk = floorKey(record.app, record.channel);
+        const highestSeq = this.highestSeen[fk] ?? null;
+        const eligibility = isEligibleForZentriReport({
+          record,
+          managedConfig: this.managedConfig,
+          highestSeenSequence: highestSeq,
+        });
+        const previewPayload = eligibility.eligible
+          ? buildZentriReportPayload({
+              record,
+              sequence: eligibility.sequence,
+              kyverifyVersion: this.api.runtime.getManifest().version,
+              browserName: this.browserInfo.name,
+              browserVersion: this.browserInfo.majorVersion,
+            })
+          : null;
+        return {
+          ok: true,
+          record,
+          records: this.mismatchRecords,
+          managedConfig: this.managedConfig,
+          zentriPreference: this.zentriPreference,
+          zentriEligible: eligibility.eligible,
+          previewPayload,
+        };
+      }
+
+      case "kyverify:ui:respond-zentri-report": {
+        const recordId = msg["id"];
+        const action = msg["action"];
+        const remember = msg["remember"] === true;
+        if (typeof recordId !== "string" || (action !== "send" && action !== "decline")) {
+          return { ok: false, error: "invalid-params" };
+        }
+        const idx = this.mismatchRecords.findIndex((r) => r.id === recordId);
+        const record = idx >= 0 ? this.mismatchRecords[idx] : undefined;
+        if (record === undefined) {
+          return { ok: false, error: "record-not-found" };
+        }
+
+        if (this.managedConfig.zentri_reports === "off") {
+          return { ok: false, error: "managed-disabled" };
+        }
+
+        if (action === "decline") {
+          if (remember) {
+            this.zentriPreference = "never";
+            await saveZentriPreference(this.api, "never");
+          }
+          const updated: LocalMismatchRecord = { ...record, zentriStatus: "declined" };
+          this.mismatchRecords[idx] = updated;
+          await saveMismatchRecords(this.api, this.mismatchRecords);
+          return { ok: true, status: "declined", record: updated };
+        }
+
+        if (remember) {
+          this.zentriPreference = "always";
+          await saveZentriPreference(this.api, "always");
+        }
+
+        const fk = floorKey(record.app, record.channel);
+        const outcome = await sendOptInZentriReport({
+          record,
+          managedConfig: this.managedConfig,
+          highestSeenSequence: this.highestSeen[fk] ?? null,
+          rateHistory: this.zentriRateHistory,
+          pins: this.reportPins,
+          kyverifyVersion: this.api.runtime.getManifest().version,
+          browserName: this.browserInfo.name,
+          browserVersion: this.browserInfo.majorVersion,
+          spkiPinBroken: this.firefoxSpkiBroken,
+        });
+
+        let nextStatus: LocalMismatchRecord["zentriStatus"] = "failed";
+        if (outcome.status === "sent") {
+          this.zentriRateHistory = [...outcome.updatedHistory];
+          await saveZentriRateHistory(this.api, this.zentriRateHistory);
+          nextStatus = "sent";
+        } else if (outcome.status === "rate-limited") {
+          this.zentriRateHistory = [...outcome.updatedHistory];
+          await saveZentriRateHistory(this.api, this.zentriRateHistory);
+          nextStatus = "rate-limited";
+        } else if (outcome.status === "blocked") {
+          nextStatus = "not-offered";
+        }
+
+        const updated: LocalMismatchRecord = { ...record, zentriStatus: nextStatus };
+        this.mismatchRecords[idx] = updated;
+        await saveMismatchRecords(this.api, this.mismatchRecords);
+        return { ok: true, status: nextStatus, record: updated };
+      }
+
+      default:
+        return { ok: false, error: "unknown-ui-message" };
+    }
+  }
+}
+
+const api = getExtensionApi();
+const controller = new KyVerifyController(api);
+controller.registerListeners();
+void controller.init();
