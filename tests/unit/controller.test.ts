@@ -5830,3 +5830,107 @@ test("delayed navigation error for aborted navigation A does not discard newer n
   assert.equal(staleHdrHello.verified, true);
   assert.equal(fakeChrome.badgeByTab.get(120), "OK");
 });
+
+test("remembered decline awaiting preference save never overwrites a concurrent completed send", async () => {
+  const fx = await makeTestTrustFixture();
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const reportKp = await deriveX25519KeyPair(new Uint8Array(32).fill(0x5a));
+
+  let holdNeverPrefOnce = false;
+  let markPrefStarted!: () => void;
+  const prefStarted = new Promise<void>((r) => {
+    markPrefStarted = r;
+  });
+  let releaseNeverPref!: () => void;
+  const neverPrefGate = new Promise<void>((r) => {
+    releaseNeverPref = r;
+  });
+
+  const fake = createFakeExtensionApi({ firefox: false });
+  const origSet = fake.api.storage.local.set;
+  fake.api.storage.local.set = async (items) => {
+    if (holdNeverPrefOnce && items["kyverify.zentriPreference"] === "never") {
+      holdNeverPrefOnce = false;
+      markPrefStarted();
+      await neverPrefGate;
+    }
+    return origSet(items);
+  };
+
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    reportPins: {
+      endpointUrl: "https://reports.zentri.me/v1/report",
+      primaryKey: { keyId: "test-key", publicKeyBase64: bytesToBase64(reportKp.publicKey) },
+      backupKey: null,
+      spkiSha256Pins: [],
+    },
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url === "https://reports.zentri.me/v1/report") {
+        return new Response("", { status: 202 });
+      }
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  await controller.init();
+
+  await controller.handleMessage(
+    { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/race-send.js" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-decline-send-race",
+      tab: { id: 121, url: "https://drive.zentri.me/" },
+    },
+  );
+  const initial = (await controller.handleMessage(
+    { type: "kyverify:ui:get-settings-state" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  )) as { readonly mismatchRecords: readonly LocalMismatchRecord[] };
+  const recordId = initial.mismatchRecords[0]?.id;
+  assert.ok(recordId);
+
+  // Start remembered decline and pause it while saving preference="never".
+  holdNeverPrefOnce = true;
+  const declinePromise = controller.handleMessage(
+    { type: "kyverify:ui:respond-zentri-report", id: recordId, action: "decline", remember: true },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
+  );
+  await prefStarted;
+
+  // Concurrently send from another mismatch tab -> succeeds and marks record "sent"!
+  const sendRes = (await controller.handleMessage(
+    { type: "kyverify:ui:respond-zentri-report", id: recordId, action: "send", remember: false },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
+  )) as { readonly ok: boolean; readonly status: string };
+  assert.equal(sendRes.ok, true);
+  assert.equal(sendRes.status, "sent");
+
+  // Resume remembered decline -> MUST NOT overwrite "sent" with "declined"!
+  releaseNeverPref();
+  const declineRes = (await declinePromise) as {
+    readonly ok: boolean;
+    readonly error?: string;
+    readonly status?: string;
+  };
+  assert.equal(declineRes.ok, false);
+  assert.equal(declineRes.error, "already-dispatched");
+  assert.equal(declineRes.status, "sent");
+
+  const finalState = (await controller.handleMessage(
+    { type: "kyverify:ui:get-mismatch", id: recordId },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
+  )) as { readonly record: LocalMismatchRecord | null };
+  assert.equal(finalState.record?.zentriStatus, "sent");
+});

@@ -2359,8 +2359,21 @@ export class KyVerifyController {
           if (remember) {
             await this.updateZentriPreference("never");
           }
+          const liveDispatch = this.zentriDispatchState.get(recordId);
           const currentIdx = this.mismatchRecords.findIndex((r) => r.id === recordId);
           const live = currentIdx >= 0 ? this.mismatchRecords[currentIdx] : undefined;
+          if (
+            liveDispatch === "sending" ||
+            liveDispatch === "sent" ||
+            live?.zentriStatus === "sent"
+          ) {
+            return {
+              ok: false,
+              error: "already-dispatched",
+              status: live?.zentriStatus === "sent" ? "sent" : "sending",
+              record: live ?? record,
+            };
+          }
           const updated: LocalMismatchRecord = {
             ...(live ?? record),
             zentriStatus: "declined",
