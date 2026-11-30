@@ -172,8 +172,30 @@ async function initMismatchPage(): Promise<void> {
         id: record.id,
         action,
         remember: rememberBox?.checked === true,
-      })) as { readonly ok?: boolean; readonly status?: LocalMismatchRecord["zentriStatus"] } | null;
-      showStatus(out?.status ?? "failed");
+      })) as {
+        readonly ok?: boolean;
+        readonly status?: LocalMismatchRecord["zentriStatus"] | "sending";
+        readonly error?: string;
+      } | null;
+      if (out?.ok !== true) {
+        if (out?.error === "already-dispatched") {
+          if (resultEl) {
+            resultEl.classList.remove("hidden");
+            resultEl.textContent =
+              out.status === "sent"
+                ? MISMATCH_ZENTRI_SENT_COPY
+                : "Report was already being sent to Zentri before decline.";
+          }
+          return;
+        }
+        showStatus("failed");
+        return;
+      }
+      if (out.status === undefined || out.status === "sending") {
+        showStatus("failed");
+        return;
+      }
+      showStatus(out.status);
     };
 
     sendBtn?.addEventListener("click", () => {

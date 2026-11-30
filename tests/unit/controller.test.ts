@@ -208,6 +208,35 @@ function createFakeExtensionApi(options: {
   };
 }
 
+let chromeNavReqCounter = 1;
+async function navigateChrome(
+  fake: ReturnType<typeof createFakeExtensionApi>,
+  controller: KyVerifyController,
+  details: {
+    readonly tabId: number;
+    readonly frameId: number;
+    readonly url: string;
+    readonly documentId?: string;
+  },
+): Promise<void> {
+  const requestId = `chrome-nav-${chromeNavReqCounter++}`;
+  await fake.triggerBeforeRequest({
+    requestId,
+    url: details.url,
+    tabId: details.tabId,
+    frameId: details.frameId,
+    type: "main_frame",
+  });
+  await fake.triggerHeadersReceived({
+    requestId,
+    url: details.url,
+    tabId: details.tabId,
+    frameId: details.frameId,
+    type: "main_frame",
+  });
+  await controller.handleMainFrameCommit(details);
+}
+
 test("concurrent init() callers await shared promise rather than reading uninitialized state", async () => {
   const fx = await makeTestTrustFixture();
   const manifest = await makeTestManifest({ sequence: 42, min_sequence: 39 });
@@ -374,13 +403,14 @@ test("bounded manifest refresh picks up newly deployed release after TTL and syn
     },
   });
 
+  controller.registerListeners();
   await controller.init();
   const initialFetches = fetchCount;
   const initialDnrUpdates = fake.getDnrUpdates();
 
   // Navigate within cooldown: no extra manifest fetch!
   clockMs += 10_000;
-  await controller.handleMainFrameCommit({
+  await navigateChrome(fake, controller, {
     tabId: 1,
     frameId: 0,
     url: "https://drive.zentri.me/",
@@ -391,7 +421,7 @@ test("bounded manifest refresh picks up newly deployed release after TTL and syn
   // Deploy v2 and advance clock past MANIFEST_REFRESH_INTERVAL_MS -> refresh runs & DNR syncs!
   activeEnv = envV2;
   clockMs += MANIFEST_REFRESH_INTERVAL_MS + 1000;
-  await controller.handleMainFrameCommit({
+  await navigateChrome(fake, controller, {
     tabId: 1,
     frameId: 0,
     url: "https://drive.zentri.me/",
@@ -455,6 +485,7 @@ test("startup installs LOCKDOWN_CSP before fetches and keeps intervening navigat
     },
   });
 
+  controller.registerListeners();
   const initPromise = controller.init();
   await new Promise((r) => setTimeout(r, 20));
 
@@ -462,7 +493,7 @@ test("startup installs LOCKDOWN_CSP before fetches and keeps intervening navigat
   assert.equal(timeline[0], "dnr:lockdown");
 
   // Navigation committing WHILE init is still running MUST NOT be retroactively marked verified.
-  const earlyNav = controller.handleMainFrameCommit({
+  const earlyNav = navigateChrome(fake, controller, {
     tabId: 5,
     frameId: 0,
     url: "https://drive.zentri.me/",
@@ -485,7 +516,7 @@ test("startup installs LOCKDOWN_CSP before fetches and keeps intervening navigat
   assert.equal(earlyHello.verified, false);
 
   // Subsequent protected navigation AFTER init + DNR completes verifies cleanly.
-  await controller.handleMainFrameCommit({
+  await navigateChrome(fake, controller, {
     tabId: 5,
     frameId: 0,
     url: "https://drive.zentri.me/",
@@ -627,10 +658,11 @@ test("raising shared app/channel floor invalidates sibling origin releases, DNR 
     },
   });
 
+  controller.registerListeners();
   await controller.init();
 
   // Tab 2 on sibling origin https://drive.corp.example verifies under release #40.
-  await controller.handleMainFrameCommit({
+  await navigateChrome(fake, controller, {
     tabId: 2,
     frameId: 0,
     url: "https://drive.corp.example/",
@@ -652,7 +684,7 @@ test("raising shared app/channel floor invalidates sibling origin releases, DNR 
   // Now feed advances to release #45 (min_sequence=43); ONLY https://drive.zentri.me refreshes!
   feedServesNew = true;
   clockMs += MANIFEST_REFRESH_INTERVAL_MS + 1000;
-  await controller.handleMainFrameCommit({
+  await navigateChrome(fake, controller, {
     tabId: 1,
     frameId: 0,
     url: "https://drive.zentri.me/",
@@ -816,12 +848,13 @@ test("mismatch recorded while manifest refresh is in flight is preserved and nev
       return new Response("", { status: 404 });
     },
   });
+  controller.registerListeners();
   await controller.init();
 
   // Trigger a refresh during commit, hold it open, and report a CSP violation for that exact docId!
   holdNextFetch = true;
   clockMs += MANIFEST_REFRESH_INTERVAL_MS + 1000;
-  const commitPromise = controller.handleMainFrameCommit({
+  const commitPromise = navigateChrome(fake, controller, {
     tabId: 4,
     frameId: 0,
     url: "https://drive.zentri.me/",
@@ -894,6 +927,7 @@ test("non-default port origins register valid portless match patterns while enfo
       return new Response("", { status: 404 });
     },
   });
+  controller.registerListeners();
   await controller.init();
 
   const registered = fake.getRegisteredScripts();
@@ -905,7 +939,7 @@ test("non-default port origins register valid portless match patterns while enfo
   );
 
   // Exact enrolled port verifies; sibling port :9443 is refused!
-  await controller.handleMainFrameCommit({
+  await navigateChrome(fake, controller, {
     tabId: 8,
     frameId: 0,
     url: "https://drive.corp.example:8443/",
@@ -1280,10 +1314,11 @@ test("retiring one of two permitted releases invalidates open and committing Chr
       return new Response("", { status: 404 });
     },
   });
+  controller.registerListeners();
   await controller.init();
 
   // Tab 1 loads under DNR policy permitting BOTH 42 and 40 -> verified.
-  await controller.handleMainFrameCommit({
+  await navigateChrome(fake, controller, {
     tabId: 1,
     frameId: 0,
     url: "https://drive.zentri.me/",
@@ -1306,7 +1341,7 @@ test("retiring one of two permitted releases invalidates open and committing Chr
   // OLD [42, 40] DNR policy and triggers the refresh.
   retired40 = true;
   clockMs += MANIFEST_REFRESH_INTERVAL_MS + 1000;
-  await controller.handleMainFrameCommit({
+  await navigateChrome(fake, controller, {
     tabId: 2,
     frameId: 0,
     url: "https://drive.zentri.me/",
@@ -1343,7 +1378,7 @@ test("retiring one of two permitted releases invalidates open and committing Chr
   assert.equal(commitAfter.verified, false);
 
   // 3. Reloading Tab 2 AFTER DNR updates to [42]-only verifies cleanly!
-  await controller.handleMainFrameCommit({
+  await navigateChrome(fake, controller, {
     tabId: 2,
     frameId: 0,
     url: "https://drive.zentri.me/",
@@ -1712,4 +1747,417 @@ test("user Zentri report choice made during slow enterprise delivery is preserve
   )) as { readonly record: LocalMismatchRecord | null };
   assert.equal(after.record?.enterpriseSent, true);
   assert.equal(after.record?.zentriStatus, "declined");
+});
+
+test("Chrome withholds verification when response headers precede DNR initialization even if commit follows it", async () => {
+  const fx = await makeTestTrustFixture();
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  const fake = createFakeExtensionApi({ firefox: false });
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+
+  // Response headers arrive BEFORE init() / DNR initialization!
+  await fake.triggerBeforeRequest({
+    requestId: "req-pre-init",
+    url: "https://drive.zentri.me/",
+    tabId: 30,
+    frameId: 0,
+    type: "main_frame",
+  });
+  await fake.triggerHeadersReceived({
+    requestId: "req-pre-init",
+    url: "https://drive.zentri.me/",
+    tabId: 30,
+    frameId: 0,
+    type: "main_frame",
+  });
+
+  // Now DNR initialization finishes completely BEFORE commit!
+  await controller.init();
+
+  // Commit arrives AFTER init -> MUST STILL remain unverified because headers preceded DNR!
+  await controller.handleMainFrameCommit({
+    tabId: 30,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+    documentId: "doc-pre-init",
+  });
+
+  const hello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-pre-init",
+      tab: { id: 30, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(hello.verified, false);
+
+  // Also test a commit with NO observed request/headers at all (e.g. headers preceded listener registration).
+  await controller.handleMainFrameCommit({
+    tabId: 31,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+    documentId: "doc-unobserved",
+  });
+  const unobservedHello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-unobserved",
+      tab: { id: 31, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(unobservedHello.verified, false);
+
+  // Subsequent reload AFTER init observes active DNR headers and verifies cleanly.
+  await navigateChrome(fake, controller, {
+    tabId: 30,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+    documentId: "doc-post-init-reload",
+  });
+  const reloadHello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-post-init-reload",
+      tab: { id: 30, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(reloadHello.verified, true);
+});
+
+test("serialized DNR sync publishes metadata strictly from the installed snapshot when floor advances mid-update", async () => {
+  const fx = await makeTestTrustFixture();
+  const env40 = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      version: "2026.12.0",
+      sequence: 40,
+      min_sequence: 35,
+      scriptBytes: utf8ToBytes("console.log('rel-40');"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const env42 = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      version: "2026.12.2",
+      sequence: 42,
+      min_sequence: 35,
+      scriptBytes: utf8ToBytes("console.log('rel-42');"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const env45 = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      version: "2026.12.5",
+      sequence: 45,
+      min_sequence: 43,
+      scriptBytes: utf8ToBytes("console.log('rel-45');"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let servePair = false;
+  let serveNew45 = false;
+  let holdNextDnrUpdate = false;
+  let markDnrStarted!: () => void;
+  const dnrUpdateStarted = new Promise<void>((r) => {
+    markDnrStarted = r;
+  });
+  let releaseHeldDnrUpdate!: () => void;
+  const heldDnrGate = new Promise<void>((r) => {
+    releaseHeldDnrUpdate = r;
+  });
+
+  const fake = createFakeExtensionApi({
+    firefox: false,
+    managedData: {
+      origins: [{ origin: "https://drive.corp.example", app: "kydrive-web", channel: "stable" }],
+    },
+  });
+  const origUpdateRules = fake.api.declarativeNetRequest!.updateDynamicRules;
+  let heldOnce = false;
+  fake.api.declarativeNetRequest!.updateDynamicRules = async (opts) => {
+    if (holdNextDnrUpdate && !heldOnce) {
+      heldOnce = true;
+      markDnrStarted();
+      await heldDnrGate;
+    }
+    return origUpdateRules(opts);
+  };
+
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url.startsWith("https://drive.corp.example/.well-known/kyverify/")) {
+        return new Response(JSON.stringify(servePair ? [env42, env40] : env40), { status: 200 });
+      }
+      if (url.includes("kydrive-web")) {
+        if (serveNew45) {
+          return new Response(JSON.stringify(env45), { status: 200 });
+        }
+        return new Response(JSON.stringify(servePair ? [env42, env40] : env40), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  // Trigger a refresh on drive.corp.example that changes its rules to [42, 40] and HOLD updateDynamicRules!
+  servePair = true;
+  holdNextDnrUpdate = true;
+  const corpSyncPromise = controller.maybeRefreshOrigin(
+    {
+      origin: "https://drive.corp.example",
+      app: "kydrive-web",
+      channel: "stable",
+      source: "managed",
+    },
+    true,
+  );
+  await dnrUpdateStarted;
+  assert.equal(heldOnce, true, "updateDynamicRules should be paused mid-flight");
+
+  // While updateDynamicRules([42, 40]) is STILL pending, a navigation on drive.zentri.me loads
+  // under the uncertain mid-update policy, AND hosted refresh advances the shared floor to 43!
+  await fake.triggerBeforeRequest({
+    requestId: "req-mid-dnr",
+    url: "https://drive.zentri.me/",
+    tabId: 40,
+    frameId: 0,
+    type: "main_frame",
+  });
+  await fake.triggerHeadersReceived({
+    requestId: "req-mid-dnr",
+    url: "https://drive.zentri.me/",
+    tabId: 40,
+    frameId: 0,
+    type: "main_frame",
+  });
+
+  serveNew45 = true;
+  const hostedRefreshPromise = controller.maybeRefreshOrigin(
+    {
+      origin: "https://drive.zentri.me",
+      app: "kydrive-web",
+      channel: "stable",
+      source: "builtin",
+    },
+    true,
+  );
+  await new Promise((r) => setTimeout(r, 20));
+
+  // Release the held updateDynamicRules -> pass 1 publishes [42, 40], then serialized pass 2 installs [45] / LOCKDOWN!
+  releaseHeldDnrUpdate();
+  await Promise.all([corpSyncPromise, hostedRefreshPromise]);
+
+  // The document that loaded while updateDynamicRules was pending MUST remain unverified!
+  await controller.handleMainFrameCommit({
+    tabId: 40,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+    documentId: "doc-mid-dnr",
+  });
+  const midHello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-mid-dnr",
+      tab: { id: 40, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(midHello.verified, false);
+
+  // Verify DNR converged to LOCKDOWN_CSP on drive.corp.example (whose #40/#42 were retired by floor 43).
+  const corpRule = fake.dnrRules.find(
+    (r) => r.condition.urlFilter === "|https://drive.corp.example/",
+  );
+  const corpCsp = corpRule?.action.responseHeaders.find(
+    (h) => h.header === "Content-Security-Policy",
+  )?.value;
+  assert.equal(corpCsp, LOCKDOWN_CSP);
+});
+
+test("declining a report during pending enterprise delivery cancels automatic Zentri send under preference=always", async () => {
+  const fx = await makeTestTrustFixture();
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const reportKp = await deriveX25519KeyPair(new Uint8Array(32).fill(0x88));
+
+  let releaseEnterprise1!: () => void;
+  const enterpriseGate1 = new Promise<void>((r) => {
+    releaseEnterprise1 = r;
+  });
+  let releaseZentri2!: () => void;
+  const zentriGate2 = new Promise<void>((r) => {
+    releaseZentri2 = r;
+  });
+  let enterpriseCalls = 0;
+  let zentriRequests = 0;
+  let lastNotifiedId: string | null = null;
+
+  const fake = createFakeExtensionApi({
+    firefox: false,
+    managedData: {
+      report_endpoint: "https://secops.corp.example/mismatch",
+    },
+  });
+  const apiWithNotif: WebExtensionApi = {
+    ...fake.api,
+    notifications: {
+      create: async (notificationId) => {
+        lastNotifiedId = notificationId.replace(/^kyverify-mismatch:/, "");
+        return notificationId;
+      },
+      onClicked: { addListener: () => {} },
+    },
+  };
+
+  const controller = new KyVerifyController(apiWithNotif, {
+    trustAnchors: fx.trustAnchors1of1,
+    reportPins: {
+      endpointUrl: "https://reports.zentri.me/v1/report",
+      primaryKey: { keyId: "test-key", publicKeyBase64: bytesToBase64(reportKp.publicKey) },
+      backupKey: null,
+      spkiSha256Pins: [],
+    },
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url === "https://secops.corp.example/mismatch") {
+        enterpriseCalls += 1;
+        if (enterpriseCalls === 1) {
+          await enterpriseGate1;
+        }
+        return new Response("", { status: 202 });
+      }
+      if (url === "https://reports.zentri.me/v1/report") {
+        zentriRequests += 1;
+        await zentriGate2;
+        return new Response("", { status: 202 });
+      }
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  await controller.init();
+
+  // Enable preference="always" in settings!
+  await controller.handleMessage(
+    { type: "kyverify:ui:set-zentri-preference", preference: "always" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  );
+
+  // Case 1: Mismatch triggers slow Enterprise delivery; user declines WITHOUT remembering before it finishes.
+  const mismatch1 = controller.handleMessage(
+    { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/cancel-me.js" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-cancel-auto",
+      tab: { id: 1, url: "https://drive.zentri.me/" },
+    },
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  const id1 = lastNotifiedId;
+  assert.ok(id1);
+
+  const decline1 = (await controller.handleMessage(
+    {
+      type: "kyverify:ui:respond-zentri-report",
+      id: id1,
+      action: "decline",
+      remember: false,
+    },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
+  )) as { readonly ok: boolean; readonly status: string };
+  assert.equal(decline1.ok, true);
+  assert.equal(decline1.status, "declined");
+
+  // Resume Enterprise delivery -> automatic Zentri send MUST NOT happen!
+  releaseEnterprise1();
+  await mismatch1;
+
+  assert.equal(zentriRequests, 0, "declined report must NEVER be sent to Zentri");
+  const rec1 = (await controller.handleMessage(
+    { type: "kyverify:ui:get-mismatch", id: id1 },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
+  )) as { readonly record: LocalMismatchRecord | null };
+  assert.equal(rec1.record?.enterpriseSent, true);
+  assert.equal(rec1.record?.zentriStatus, "declined");
+
+  // Case 2: If automatic Zentri dispatch is ALREADY in flight when decline arrives, controller MUST NOT confirm local-only!
+  const mismatch2 = controller.handleMessage(
+    { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/already-flying.js" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-in-flight",
+      tab: { id: 1, url: "https://drive.zentri.me/" },
+    },
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  const id2 = lastNotifiedId;
+  assert.ok(id2 && id2 !== id1);
+  assert.equal(zentriRequests, 1);
+
+  const lateDecline = (await controller.handleMessage(
+    {
+      type: "kyverify:ui:respond-zentri-report",
+      id: id2,
+      action: "decline",
+      remember: false,
+    },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
+  )) as { readonly ok: boolean; readonly error?: string };
+  assert.equal(lateDecline.ok, false);
+  assert.equal(lateDecline.error, "already-dispatched");
+
+  releaseZentri2();
+  await mismatch2;
 });

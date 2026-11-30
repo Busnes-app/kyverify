@@ -111,6 +111,22 @@ export interface ControllerOptions {
   readonly refreshIntervalMs?: number;
 }
 
+interface InstalledOriginPolicy {
+  readonly generation: number;
+  readonly permittedSequences: readonly number[];
+}
+
+interface PendingMainFramePolicy {
+  readonly origin: string;
+  readonly requestId: string;
+  readonly startGeneration: number;
+  readonly startPermittedSequences: readonly number[];
+  headersReceived: boolean;
+  headersGeneration: number | null;
+  headersPermittedSequences: readonly number[] | null;
+  uncertain: boolean;
+}
+
 export class KyVerifyController {
   private readonly verdicts = new DocumentVerdictStore();
   private readonly verbLimiter = new VerbRateLimiter(VERB_RATE_LIMIT_MAX, VERB_RATE_LIMIT_WINDOW_MS);
@@ -134,6 +150,7 @@ export class KyVerifyController {
   private lastRefreshByOrigin = new Map<string, number>();
   private inFlightRefreshByOrigin = new Map<string, Promise<boolean>>();
   private mismatchRecords: LocalMismatchRecord[] = [];
+  private zentriDispatchState = new Map<string, "sending" | "sent" | "declined">();
   private zentriPreference: ZentriReportPreference = "ask";
   private zentriRateHistory: RateLimitEntry[] = [];
   private firstRunDismissed = false;
@@ -143,7 +160,12 @@ export class KyVerifyController {
   private enrollmentLoaded = false;
   private initCompleted = false;
   private dnrInstalledReady = false;
-  private enforcedReleaseSeqsByOrigin = new Map<string, string>();
+  private dnrSyncPromise: Promise<void> | null = null;
+  private dnrSyncDirty = false;
+  private dnrSyncInFlight = false;
+  private dnrGeneration = 0;
+  private installedDnrByOrigin = new Map<string, InstalledOriginPolicy>();
+  private pendingMainFramePolicyByTab = new Map<number, PendingMainFramePolicy>();
   private navCounter = 0;
 
   constructor(
@@ -212,19 +234,54 @@ export class KyVerifyController {
     return run;
   }
 
-  private async syncEnforcementRules(): Promise<void> {
-    await syncDnrRules({
-      api: this.api,
-      enrolledOrigins: this.enrolledOrigins,
-      verifiedByOrigin: this.verifiedByOrigin,
-    });
-    const nextMap = new Map<string, string>();
-    for (const origin of this.enrolledOrigins.keys()) {
-      const accepted = this.verifiedByOrigin.get(origin) ?? [];
-      nextMap.set(origin, accepted.map((v) => v.manifest.sequence).join(","));
+  /**
+   * Serialized DNR rule synchronization.
+   * Each pass publishes installed-policy metadata strictly from the immutable
+   * snapshot that succeeded in updateDynamicRules, never from live state that
+   * may have mutated while updateDynamicRules was awaiting.
+   */
+  private syncEnforcementRules(): Promise<void> {
+    this.dnrSyncDirty = true;
+    if (this.dnrSyncPromise !== null) {
+      return this.dnrSyncPromise;
     }
-    this.enforcedReleaseSeqsByOrigin = nextMap;
-    this.dnrInstalledReady = true;
+    const run = (async () => {
+      while (this.dnrSyncDirty) {
+        this.dnrSyncDirty = false;
+        this.dnrSyncInFlight = true;
+        // Any in-flight navigation whose response headers have not yet been
+        // observed while DNR rules are mutating has an uncertain loading policy.
+        for (const pending of this.pendingMainFramePolicyByTab.values()) {
+          if (!pending.headersReceived) {
+            pending.uncertain = true;
+          }
+        }
+        try {
+          const installed = await syncDnrRules({
+            api: this.api,
+            enrolledOrigins: this.enrolledOrigins,
+            verifiedByOrigin: this.verifiedByOrigin,
+          });
+          this.dnrGeneration += 1;
+          const generation = this.dnrGeneration;
+          const nextInstalled = new Map<string, InstalledOriginPolicy>();
+          for (const [origin, seqs] of installed.permittedSequencesByOrigin.entries()) {
+            nextInstalled.set(origin, {
+              generation,
+              permittedSequences: seqs,
+            });
+          }
+          this.installedDnrByOrigin = nextInstalled;
+          this.dnrInstalledReady = true;
+        } finally {
+          this.dnrSyncInFlight = false;
+        }
+      }
+    })().finally(() => {
+      this.dnrSyncPromise = null;
+    });
+    this.dnrSyncPromise = run;
+    return run;
   }
 
   private async runInit(): Promise<void> {
@@ -519,7 +576,16 @@ export class KyVerifyController {
 
     // Persist the initial record BEFORE showing the notification so clicking
     // the notification during slow network delivery always opens this record.
-    this.mismatchRecords = [initialRecord, ...this.mismatchRecords].slice(0, 100);
+    const nextRecords = [initialRecord, ...this.mismatchRecords].slice(0, 100);
+    if (this.mismatchRecords.length >= 100) {
+      const retainedIds = new Set(nextRecords.map((r) => r.id));
+      for (const id of this.zentriDispatchState.keys()) {
+        if (!retainedIds.has(id)) {
+          this.zentriDispatchState.delete(id);
+        }
+      }
+    }
+    this.mismatchRecords = nextRecords;
     await saveMismatchRecords(this.api, this.mismatchRecords);
     await updateTabBadge(this.api, params.tabId, verdict);
     await showMismatchNotification(this.api, recordId, params.origin, params.kind);
@@ -531,34 +597,54 @@ export class KyVerifyController {
       fetchFn: this.fetchFn,
     });
 
-    // 2. Opt-in Zentri automatic send ONLY if eligible and user chose "always".
+    // 2. Opt-in Zentri automatic send ONLY if eligible, preference is "always",
+    //    AND the live record was not declined or already dispatched while
+    //    Enterprise delivery was in flight.
     let autoZentriStatus: LocalMismatchRecord["zentriStatus"] | null = null;
-    if (eligibility.eligible && this.zentriPreference === "always") {
-      const outcome = await sendOptInZentriReport({
-        record: initialRecord,
-        managedConfig: this.managedConfig,
-        highestSeenSequence: highestSeq,
-        rateHistory: this.zentriRateHistory,
-        pins: this.reportPins,
-        kyverifyVersion: this.api.runtime.getManifest().version,
-        browserName: this.browserInfo.name,
-        browserVersion: this.browserInfo.majorVersion,
-        nowMs: this.nowMs(),
-        spkiPinBroken: this.firefoxSpkiBroken,
-        fetchFn: this.fetchFn,
-      });
-      if (outcome.status === "sent") {
-        this.zentriRateHistory = [...outcome.updatedHistory];
-        await saveZentriRateHistory(this.api, this.zentriRateHistory);
-        autoZentriStatus = "sent";
-      } else if (outcome.status === "rate-limited") {
-        this.zentriRateHistory = [...outcome.updatedHistory];
-        await saveZentriRateHistory(this.api, this.zentriRateHistory);
-        autoZentriStatus = "rate-limited";
-      } else if (outcome.status === "failed") {
+    const liveBeforeAuto = this.mismatchRecords.find((r) => r.id === recordId);
+    const dispatchState = this.zentriDispatchState.get(recordId);
+    if (
+      eligibility.eligible &&
+      this.zentriPreference === "always" &&
+      liveBeforeAuto !== undefined &&
+      liveBeforeAuto.zentriStatus === "pending-ask" &&
+      dispatchState === undefined
+    ) {
+      this.zentriDispatchState.set(recordId, "sending");
+      try {
+        const outcome = await sendOptInZentriReport({
+          record: initialRecord,
+          managedConfig: this.managedConfig,
+          highestSeenSequence: highestSeq,
+          rateHistory: this.zentriRateHistory,
+          pins: this.reportPins,
+          kyverifyVersion: this.api.runtime.getManifest().version,
+          browserName: this.browserInfo.name,
+          browserVersion: this.browserInfo.majorVersion,
+          nowMs: this.nowMs(),
+          spkiPinBroken: this.firefoxSpkiBroken,
+          fetchFn: this.fetchFn,
+        });
+        if (outcome.status === "sent") {
+          this.zentriDispatchState.set(recordId, "sent");
+          this.zentriRateHistory = [...outcome.updatedHistory];
+          await saveZentriRateHistory(this.api, this.zentriRateHistory);
+          autoZentriStatus = "sent";
+        } else if (outcome.status === "rate-limited") {
+          this.zentriDispatchState.delete(recordId);
+          this.zentriRateHistory = [...outcome.updatedHistory];
+          await saveZentriRateHistory(this.api, this.zentriRateHistory);
+          autoZentriStatus = "rate-limited";
+        } else if (outcome.status === "failed") {
+          this.zentriDispatchState.delete(recordId);
+          autoZentriStatus = "failed";
+        } else {
+          this.zentriDispatchState.delete(recordId);
+          autoZentriStatus = "not-offered";
+        }
+      } catch {
+        this.zentriDispatchState.delete(recordId);
         autoZentriStatus = "failed";
-      } else {
-        autoZentriStatus = "not-offered";
       }
     }
 
@@ -632,6 +718,7 @@ export class KyVerifyController {
     this.api.tabs.onRemoved.addListener((tabId) => {
       this.verdicts.clearTab(tabId);
       this.verbLimiter.clearTab(tabId);
+      this.pendingMainFramePolicyByTab.delete(tabId);
     });
 
     // Live managed policy reload when Enterprise policy updates.
@@ -756,12 +843,25 @@ export class KyVerifyController {
     });
 
     if (!firefoxInstalled && this.api.webRequest !== undefined) {
-      // Chrome / Edge: observe executable requests on enrolled origins for unlisted paths.
+      // Chrome / Edge: bind each main_frame navigation to the exact DNR policy
+      // generation active during loading, and observe subresources for unlisted paths.
       this.api.webRequest.onBeforeRequest.addListener(
         (details: WebRequestDetails) => {
+          if (details.type === "main_frame" && details.tabId >= 0) {
+            this.observeChromeMainFrameStart(details);
+            return;
+          }
           this.handleChromeRequestObserve(details);
         },
         { urls: ["https://*/*"] },
+      );
+      this.api.webRequest.onHeadersReceived.addListener(
+        (details: WebRequestDetails) => {
+          if (details.type === "main_frame" && details.tabId >= 0) {
+            this.observeChromeMainFrameHeaders(details);
+          }
+        },
+        { urls: ["https://*/*"], types: ["main_frame"] },
       );
     }
 
@@ -777,15 +877,113 @@ export class KyVerifyController {
     });
   }
 
+  private observeChromeMainFrameStart(details: WebRequestDetails): void {
+    const origin = extractHttpsOrigin(details.url);
+    if (origin === null) {
+      this.pendingMainFramePolicyByTab.delete(details.tabId);
+      return;
+    }
+    const installed = this.installedDnrByOrigin.get(origin);
+    const validInstalled =
+      this.initCompleted &&
+      this.dnrInstalledReady &&
+      !this.dnrSyncInFlight &&
+      installed !== undefined &&
+      installed.permittedSequences.length > 0;
+    if (!validInstalled) {
+      this.pendingMainFramePolicyByTab.set(details.tabId, {
+        origin,
+        requestId: details.requestId,
+        startGeneration: 0,
+        startPermittedSequences: [],
+        headersReceived: false,
+        headersGeneration: null,
+        headersPermittedSequences: null,
+        uncertain: true,
+      });
+      return;
+    }
+    this.pendingMainFramePolicyByTab.set(details.tabId, {
+      origin,
+      requestId: details.requestId,
+      startGeneration: installed.generation,
+      startPermittedSequences: [...installed.permittedSequences],
+      headersReceived: false,
+      headersGeneration: null,
+      headersPermittedSequences: null,
+      uncertain: false,
+    });
+  }
+
+  private observeChromeMainFrameHeaders(details: WebRequestDetails): void {
+    const origin = extractHttpsOrigin(details.url);
+    if (origin === null) {
+      return;
+    }
+    const installed = this.installedDnrByOrigin.get(origin);
+    const validInstalled =
+      this.initCompleted &&
+      this.dnrInstalledReady &&
+      !this.dnrSyncInFlight &&
+      installed !== undefined &&
+      installed.permittedSequences.length > 0;
+    const existing = this.pendingMainFramePolicyByTab.get(details.tabId);
+    if (!validInstalled) {
+      this.pendingMainFramePolicyByTab.set(details.tabId, {
+        origin,
+        requestId: details.requestId,
+        startGeneration: 0,
+        startPermittedSequences: [],
+        headersReceived: true,
+        headersGeneration: null,
+        headersPermittedSequences: null,
+        uncertain: true,
+      });
+      return;
+    }
+    if (
+      existing !== undefined &&
+      existing.requestId === details.requestId &&
+      existing.origin === origin
+    ) {
+      if (existing.uncertain || existing.startGeneration !== installed.generation) {
+        existing.uncertain = true;
+        existing.headersReceived = true;
+        existing.headersGeneration = null;
+        existing.headersPermittedSequences = null;
+      } else {
+        existing.headersReceived = true;
+        existing.headersGeneration = installed.generation;
+        existing.headersPermittedSequences = [...installed.permittedSequences];
+      }
+      return;
+    }
+    // Headers arrived without a matching observed onBeforeRequest at the same
+    // generation (e.g. startup/reload mid-navigation): fail closed.
+    this.pendingMainFramePolicyByTab.set(details.tabId, {
+      origin,
+      requestId: details.requestId,
+      startGeneration: 0,
+      startPermittedSequences: [],
+      headersReceived: true,
+      headersGeneration: null,
+      headersPermittedSequences: null,
+      uncertain: true,
+    });
+  }
+
   async handleMainFrameCommit(details: {
     readonly tabId: number;
     readonly frameId: number;
     readonly url: string;
     readonly documentId?: string;
   }): Promise<void> {
-    // Capture whether enforcement setup had already completed BEFORE this
-    // navigation committed. Documents loaded before DNR setup finishes MUST
-    // NOT be retroactively marked verified (prevents unguarded startup window).
+    // Capture and consume this navigation's observed loading policy BEFORE any
+    // await. On Chrome/Edge, a document whose request/headers were processed
+    // before DNR initialization or while DNR rules were mutating MUST NOT be
+    // verified against a newer policy installed afterward.
+    const observedPolicy = this.pendingMainFramePolicyByTab.get(details.tabId);
+    this.pendingMainFramePolicyByTab.delete(details.tabId);
     const wasReadyBeforeCommit = this.initCompleted && this.dnrInstalledReady;
     await this.init();
 
@@ -844,14 +1042,29 @@ export class KyVerifyController {
       return;
     }
 
-    // If DNR enforcement was not yet installed when this document loaded, keep
-    // it unverified (unknown) so the user reloads under active DNR protection.
-    if (!wasReadyBeforeCommit) {
-      await updateTabBadge(this.api, details.tabId, null);
-      return;
+    // Resolve the exact DNR permitted release sequences active when this
+    // document loaded. Withhold verification whenever loading policy was absent,
+    // unobserved, or uncertain due to startup or concurrent rule mutation.
+    let loadingPermittedSequences: readonly number[] | null = null;
+    if (
+      wasReadyBeforeCommit &&
+      observedPolicy !== undefined &&
+      observedPolicy.origin === origin &&
+      !observedPolicy.uncertain &&
+      observedPolicy.startGeneration > 0
+    ) {
+      if (observedPolicy.headersReceived) {
+        if (
+          observedPolicy.headersGeneration === observedPolicy.startGeneration &&
+          observedPolicy.headersPermittedSequences !== null &&
+          observedPolicy.headersPermittedSequences.length > 0
+        ) {
+          loadingPermittedSequences = observedPolicy.headersPermittedSequences;
+        }
+      } else if (observedPolicy.startPermittedSequences.length > 0) {
+        loadingPermittedSequences = observedPolicy.startPermittedSequences;
+      }
     }
-
-    const enforcedBeforeCommit = this.enforcedReleaseSeqsByOrigin.get(origin) ?? "";
 
     // Chrome / Edge: refresh manifests if cooldown expired (or none accepted yet)
     // and synchronize DNR rules before evaluating the committed document.
@@ -900,22 +1113,16 @@ export class KyVerifyController {
 
     // Verify EVERY sequence permitted by the DNR policy that was active when
     // this document loaded is still accepted and >= the current rollback floor.
-    // If no verified DNR policy was active before load, or if a refresh retired
+    // If loading policy was absent/unobserved/uncertain, or if a refresh retired
     // ANY release that this document's CSP still permits, withhold verification
     // until the user reloads under the updated DNR policy.
-    const prevEnforcedSeqs =
-      enforcedBeforeCommit.length > 0
-        ? enforcedBeforeCommit
-            .split(",")
-            .map((s) => Number.parseInt(s, 10))
-            .filter((n) => Number.isSafeInteger(n) && n > 0)
-        : [];
     const currentAcceptedSeqSet = new Set(accepted.map((a) => a.manifest.sequence));
     const currentFloor = this.floors[floorKey(enrolled.app, enrolled.channel)] ?? 0;
 
     if (
-      prevEnforcedSeqs.length === 0 ||
-      prevEnforcedSeqs.some((seq) => seq < currentFloor || !currentAcceptedSeqSet.has(seq))
+      loadingPermittedSequences === null ||
+      loadingPermittedSequences.length === 0 ||
+      loadingPermittedSequences.some((seq) => seq < currentFloor || !currentAcceptedSeqSet.has(seq))
     ) {
       await updateTabBadge(this.api, details.tabId, null);
       return;
@@ -950,7 +1157,7 @@ export class KyVerifyController {
       version: primary.manifest.version,
       channel: primary.manifest.channel,
       sequence: primary.manifest.sequence,
-      permittedSequences: prevEnforcedSeqs,
+      permittedSequences: loadingPermittedSequences,
       commit: primary.manifest.source.commit,
       officialKyRelease: primary.officialKyRelease,
     };
@@ -1338,6 +1545,39 @@ export class KyVerifyController {
         }
 
         if (action === "decline") {
+          const dispatchState = this.zentriDispatchState.get(recordId);
+          if (
+            dispatchState === "sending" ||
+            dispatchState === "sent" ||
+            record.zentriStatus === "sent"
+          ) {
+            if (remember) {
+              this.zentriPreference = "never";
+              await saveZentriPreference(this.api, "never");
+            }
+            const latest = this.mismatchRecords.find((r) => r.id === recordId) ?? record;
+            return {
+              ok: false,
+              error: "already-dispatched",
+              status: latest.zentriStatus === "sent" ? "sent" : "sending",
+              record: latest,
+            };
+          }
+
+          // Cancel any queued automatic delivery synchronously BEFORE any await
+          // so pending recordMismatch work sees "declined" immediately.
+          this.zentriDispatchState.set(recordId, "declined");
+          const initialIdx = this.mismatchRecords.findIndex((r) => r.id === recordId);
+          if (initialIdx >= 0) {
+            const current = this.mismatchRecords[initialIdx];
+            if (current !== undefined) {
+              this.mismatchRecords[initialIdx] = {
+                ...current,
+                zentriStatus: "declined",
+              };
+            }
+          }
+
           if (remember) {
             this.zentriPreference = "never";
             await saveZentriPreference(this.api, "never");
@@ -1355,37 +1595,61 @@ export class KyVerifyController {
           return { ok: true, status: "declined", record: updated };
         }
 
+        const existingDispatch = this.zentriDispatchState.get(recordId);
+        if (
+          existingDispatch === "sending" ||
+          existingDispatch === "sent" ||
+          record.zentriStatus === "sent"
+        ) {
+          return {
+            ok: true,
+            status: record.zentriStatus === "sent" ? "sent" : "sending",
+            record,
+          };
+        }
+        this.zentriDispatchState.set(recordId, "sending");
+
         if (remember) {
           this.zentriPreference = "always";
           await saveZentriPreference(this.api, "always");
         }
 
-        const fk = floorKey(record.app, record.channel);
-        const outcome = await sendOptInZentriReport({
-          record,
-          managedConfig: this.managedConfig,
-          highestSeenSequence: this.highestSeen[fk] ?? null,
-          rateHistory: this.zentriRateHistory,
-          pins: this.reportPins,
-          kyverifyVersion: this.api.runtime.getManifest().version,
-          browserName: this.browserInfo.name,
-          browserVersion: this.browserInfo.majorVersion,
-          nowMs: this.nowMs(),
-          spkiPinBroken: this.firefoxSpkiBroken,
-          fetchFn: this.fetchFn,
-        });
-
         let nextStatus: LocalMismatchRecord["zentriStatus"] = "failed";
-        if (outcome.status === "sent") {
-          this.zentriRateHistory = [...outcome.updatedHistory];
-          await saveZentriRateHistory(this.api, this.zentriRateHistory);
-          nextStatus = "sent";
-        } else if (outcome.status === "rate-limited") {
-          this.zentriRateHistory = [...outcome.updatedHistory];
-          await saveZentriRateHistory(this.api, this.zentriRateHistory);
-          nextStatus = "rate-limited";
-        } else if (outcome.status === "blocked") {
-          nextStatus = "not-offered";
+        try {
+          const fk = floorKey(record.app, record.channel);
+          const outcome = await sendOptInZentriReport({
+            record,
+            managedConfig: this.managedConfig,
+            highestSeenSequence: this.highestSeen[fk] ?? null,
+            rateHistory: this.zentriRateHistory,
+            pins: this.reportPins,
+            kyverifyVersion: this.api.runtime.getManifest().version,
+            browserName: this.browserInfo.name,
+            browserVersion: this.browserInfo.majorVersion,
+            nowMs: this.nowMs(),
+            spkiPinBroken: this.firefoxSpkiBroken,
+            fetchFn: this.fetchFn,
+          });
+
+          if (outcome.status === "sent") {
+            this.zentriDispatchState.set(recordId, "sent");
+            this.zentriRateHistory = [...outcome.updatedHistory];
+            await saveZentriRateHistory(this.api, this.zentriRateHistory);
+            nextStatus = "sent";
+          } else if (outcome.status === "rate-limited") {
+            this.zentriDispatchState.delete(recordId);
+            this.zentriRateHistory = [...outcome.updatedHistory];
+            await saveZentriRateHistory(this.api, this.zentriRateHistory);
+            nextStatus = "rate-limited";
+          } else if (outcome.status === "blocked") {
+            this.zentriDispatchState.delete(recordId);
+            nextStatus = "not-offered";
+          } else {
+            this.zentriDispatchState.delete(recordId);
+          }
+        } catch {
+          this.zentriDispatchState.delete(recordId);
+          nextStatus = "failed";
         }
 
         // Re-locate by recordId and merge into the LIVE record so concurrent

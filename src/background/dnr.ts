@@ -79,25 +79,45 @@ export function buildDnrRulesForOrigins(params: {
   return rules;
 }
 
+export interface InstalledDnrSnapshot {
+  readonly permittedSequencesByOrigin: ReadonlyMap<string, readonly number[]>;
+}
+
 export async function syncDnrRules(params: {
   readonly api: WebExtensionApi;
   readonly enrolledOrigins: ReadonlyMap<string, EnrolledOrigin>;
   readonly verifiedByOrigin: ReadonlyMap<string, readonly VerifiedRelease[]>;
-}): Promise<void> {
+}): Promise<InstalledDnrSnapshot> {
+  // Capture an immutable snapshot BEFORE any async browser API calls so the
+  // returned installed-policy metadata always matches the exact rules passed
+  // to updateDynamicRules, even if caller state mutates while awaiting.
+  const snapshotOrigins = new Map<string, EnrolledOrigin>(params.enrolledOrigins);
+  const snapshotVerified = new Map<string, readonly VerifiedRelease[]>();
+  const permittedSequencesByOrigin = new Map<string, readonly number[]>();
+
+  for (const origin of snapshotOrigins.keys()) {
+    const releases = [...(params.verifiedByOrigin.get(origin) ?? [])];
+    snapshotVerified.set(origin, releases);
+    const uniqueSeqs = [...new Set(releases.map((r) => r.manifest.sequence))].sort((a, b) => b - a);
+    permittedSequencesByOrigin.set(origin, uniqueSeqs);
+  }
+
   const dnr = params.api.declarativeNetRequest;
   if (dnr === undefined) {
-    return;
+    return { permittedSequencesByOrigin };
   }
 
   const existing = await dnr.getDynamicRules();
   const removeRuleIds = existing.map((r) => r.id);
   const addRules = buildDnrRulesForOrigins({
-    enrolledOrigins: params.enrolledOrigins,
-    verifiedByOrigin: params.verifiedByOrigin,
+    enrolledOrigins: snapshotOrigins,
+    verifiedByOrigin: snapshotVerified,
   });
 
   await dnr.updateDynamicRules({
     removeRuleIds,
     addRules,
   });
+
+  return { permittedSequencesByOrigin };
 }
