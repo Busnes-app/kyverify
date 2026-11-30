@@ -1133,14 +1133,28 @@ test("mismatch record is persisted before notification fires so clicking mid-del
   // Notification already fired while enterprise delivery is still pending.
   assert.ok(notifiedRecordId, "notification should fire immediately");
 
-  // Clicking the notification RIGHT NOW must find the exact newly created record!
+  // Clicking the notification RIGHT NOW must find the exact newly created record
+  // and report enterprisePending=true so the UI does not show a premature failure!
   const midDelivery = (await controller.handleMessage(
     { type: "kyverify:ui:get-mismatch", id: notifiedRecordId },
     { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
-  )) as { readonly ok: boolean; readonly record: LocalMismatchRecord | null };
+  )) as {
+    readonly ok: boolean;
+    readonly record: LocalMismatchRecord | null;
+    readonly enterprisePending?: boolean;
+  };
   assert.equal(midDelivery.ok, true);
   assert.equal(midDelivery.record?.id, notifiedRecordId);
   assert.equal(midDelivery.record?.enterpriseSent, false);
+  assert.equal(midDelivery.enterprisePending, true);
+
+  // Requesting an explicit unknown/evicted ID MUST return null (never substitute another incident).
+  const missingById = (await controller.handleMessage(
+    { type: "kyverify:ui:get-mismatch", id: "evicted-or-missing-id" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
+  )) as { readonly ok: boolean; readonly record: LocalMismatchRecord | null };
+  assert.equal(missingById.ok, true);
+  assert.equal(missingById.record, null);
 
   releaseEnterprise();
   await mismatchPromise;
@@ -1148,9 +1162,14 @@ test("mismatch record is persisted before notification fires so clicking mid-del
   const afterDelivery = (await controller.handleMessage(
     { type: "kyverify:ui:get-mismatch", id: notifiedRecordId },
     { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
-  )) as { readonly ok: boolean; readonly record: LocalMismatchRecord | null };
+  )) as {
+    readonly ok: boolean;
+    readonly record: LocalMismatchRecord | null;
+    readonly enterprisePending?: boolean;
+  };
   assert.equal(afterDelivery.record?.id, notifiedRecordId);
   assert.equal(afterDelivery.record?.enterpriseSent, true);
+  assert.equal(afterDelivery.enterprisePending, false);
 });
 
 test("out-of-order concurrent sibling refreshes never lower the shared floor or restore retired releases", async () => {

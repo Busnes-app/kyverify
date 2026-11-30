@@ -12,6 +12,7 @@ import type { LocalMismatchRecord, ZentriReportPayload } from "../core/report.js
 interface MismatchResponse {
   readonly ok: boolean;
   readonly record: LocalMismatchRecord | null;
+  readonly enterprisePending?: boolean;
   readonly managedConfig?: ManagedConfig;
   readonly zentriEligible?: boolean;
   readonly previewPayload?: ZentriReportPayload | null;
@@ -62,7 +63,8 @@ async function initMismatchPage(): Promise<void> {
     return;
   }
 
-  const record = resp.record;
+  let currentRecord = resp.record;
+  const record = currentRecord;
   detailMain?.classList.remove("hidden");
 
   const titleEl = document.getElementById("mismatch-title");
@@ -107,14 +109,58 @@ async function initMismatchPage(): Promise<void> {
   }
 
   document.getElementById("export-json")?.addEventListener("click", () => {
-    downloadLocalRecord(record);
+    downloadLocalRecord(currentRecord);
   });
 
   const enterpriseEl = document.getElementById("enterprise-status");
-  if (enterpriseEl && resp.managedConfig?.report_endpoint) {
-    enterpriseEl.textContent = record.enterpriseSent
-      ? "Sent to your organisation's managed report endpoint."
-      : "Configured to report to your organisation's managed endpoint (delivery failed; kept locally).";
+  const renderEnterpriseStatus = (rec: LocalMismatchRecord, pending: boolean): void => {
+    if (!enterpriseEl || !resp.managedConfig?.report_endpoint) {
+      return;
+    }
+    if (rec.enterpriseSent) {
+      enterpriseEl.textContent = "Sent to your organisation's managed report endpoint.";
+    } else if (pending) {
+      enterpriseEl.textContent = "Sending report to your organisation's managed endpoint...";
+    } else {
+      enterpriseEl.textContent =
+        "Configured to report to your organisation's managed endpoint (delivery failed; kept locally).";
+    }
+  };
+  renderEnterpriseStatus(currentRecord, resp.enterprisePending === true);
+
+  let updateZentriStatusUi: ((status: LocalMismatchRecord["zentriStatus"]) => void) | null = null;
+  if (resp.enterprisePending === true && resp.managedConfig?.report_endpoint) {
+    let attempts = 0;
+    const poll = (): void => {
+      attempts += 1;
+      void api.runtime
+        .sendMessage({
+          type: "kyverify:ui:get-mismatch",
+          id: currentRecord.id,
+        })
+        .then((res) => {
+          const latest = res as MismatchResponse | null;
+          if (latest?.ok !== true || latest.record === null) {
+            return;
+          }
+          currentRecord = latest.record;
+          const stillPending = latest.enterprisePending === true;
+          renderEnterpriseStatus(currentRecord, stillPending);
+          if (
+            currentRecord.zentriStatus !== "pending-ask" &&
+            currentRecord.zentriStatus !== "not-offered"
+          ) {
+            updateZentriStatusUi?.(currentRecord.zentriStatus);
+          }
+          if (stillPending && attempts < 60) {
+            window.setTimeout(poll, 500);
+          }
+        })
+        .catch(() => {
+          // Stop polling on messaging error.
+        });
+    };
+    window.setTimeout(poll, 500);
   }
 
   // Opt-in Zentri security report prompt (ONLY when eligible and not disabled by managed config).
@@ -162,6 +208,7 @@ async function initMismatchPage(): Promise<void> {
         if (declineBtn) declineBtn.disabled = false;
       }
     };
+    updateZentriStatusUi = showStatus;
 
     if (record.zentriStatus !== "pending-ask" && record.zentriStatus !== "not-offered") {
       showStatus(record.zentriStatus);
@@ -171,6 +218,7 @@ async function initMismatchPage(): Promise<void> {
       readonly ok?: boolean;
       readonly status?: LocalMismatchRecord["zentriStatus"] | "sending";
       readonly error?: string;
+      readonly record?: LocalMismatchRecord;
     }
 
     const handleAction = async (action: "send" | "decline"): Promise<void> => {
@@ -201,6 +249,9 @@ async function initMismatchPage(): Promise<void> {
         }
         showStatus("failed");
         return;
+      }
+      if (out.record !== undefined) {
+        currentRecord = out.record;
       }
       if (out.status === undefined || out.status === "sending") {
         showStatus("failed");

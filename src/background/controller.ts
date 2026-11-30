@@ -151,6 +151,7 @@ export class KyVerifyController {
   private lastRefreshByOrigin = new Map<string, number>();
   private inFlightRefreshByOrigin = new Map<string, Promise<boolean>>();
   private mismatchRecords: LocalMismatchRecord[] = [];
+  private enterpriseDeliveryInFlight = new Set<string>();
   private zentriDispatchState = new Map<string, "sending" | "sent" | "declined">();
   private zentriSendQueue: Promise<void> = Promise.resolve();
   private zentriPreference: ZentriReportPreference = "ask";
@@ -601,6 +602,9 @@ export class KyVerifyController {
 
     // Persist the initial record BEFORE showing the notification so clicking
     // the notification during slow network delivery always opens this record.
+    if (this.managedConfig.report_endpoint !== null) {
+      this.enterpriseDeliveryInFlight.add(recordId);
+    }
     const nextRecords = [initialRecord, ...this.mismatchRecords].slice(0, 100);
     if (this.mismatchRecords.length >= 100) {
       const retainedIds = new Set(nextRecords.map((r) => r.id));
@@ -616,11 +620,27 @@ export class KyVerifyController {
     await showMismatchNotification(this.api, recordId, params.origin, params.kind);
 
     // 1. Enterprise admin endpoint (automatic when managed report_endpoint is set).
-    const enterpriseSent = await sendEnterpriseReport({
-      record: initialRecord,
-      managedConfig: this.managedConfig,
-      fetchFn: this.fetchFn,
-    });
+    let enterpriseSent: boolean;
+    try {
+      enterpriseSent = await sendEnterpriseReport({
+        record: initialRecord,
+        managedConfig: this.managedConfig,
+        fetchFn: this.fetchFn,
+      });
+      if (enterpriseSent) {
+        const idxAfterEnt = this.mismatchRecords.findIndex((r) => r.id === recordId);
+        const liveAfterEnt = idxAfterEnt >= 0 ? this.mismatchRecords[idxAfterEnt] : undefined;
+        if (idxAfterEnt >= 0 && liveAfterEnt !== undefined) {
+          this.mismatchRecords[idxAfterEnt] = {
+            ...liveAfterEnt,
+            enterpriseSent: true,
+          };
+          await saveMismatchRecords(this.api, this.mismatchRecords);
+        }
+      }
+    } finally {
+      this.enterpriseDeliveryInFlight.delete(recordId);
+    }
 
     // 2. Opt-in Zentri automatic send ONLY if eligible, preference is "always",
     //    AND the live record was not declined or already dispatched while
@@ -1699,10 +1719,13 @@ export class KyVerifyController {
       }
 
       case "kyverify:ui:get-mismatch": {
-        const recordId = typeof msg["id"] === "string" ? msg["id"] : null;
+        const recordId =
+          typeof msg["id"] === "string" && msg["id"].length > 0 ? msg["id"] : null;
+        // Return null when an explicitly requested record ID is missing/evicted
+        // instead of silently substituting an unrelated incident.
         const record =
           recordId !== null
-            ? this.mismatchRecords.find((r) => r.id === recordId) ?? this.mismatchRecords[0] ?? null
+            ? this.mismatchRecords.find((r) => r.id === recordId) ?? null
             : this.mismatchRecords[0] ?? null;
         if (record === null) {
           return { ok: true, record: null, records: this.mismatchRecords };
@@ -1726,6 +1749,7 @@ export class KyVerifyController {
         return {
           ok: true,
           record,
+          enterprisePending: this.enterpriseDeliveryInFlight.has(record.id),
           records: this.mismatchRecords,
           managedConfig: this.managedConfig,
           zentriPreference: this.zentriPreference,
