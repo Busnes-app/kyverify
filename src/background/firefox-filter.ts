@@ -88,8 +88,10 @@ export function installFirefoxVerifiers(params: {
   readonly getVerifiedReleases: (origin: string) => readonly VerifiedRelease[];
   readonly getActiveDocumentId: (tabId: number) => string;
   readonly onMainFrameRequestStart: (info: FirefoxMainFrameStartParams) => void;
+  readonly onMainFrameRequestError?: (info: FirefoxMainFrameStartParams) => void;
   readonly onMismatch: (info: FirefoxMismatchCallbackParams) => void;
   readonly onMainFrameVerified: (info: FirefoxVerifiedDocCallbackParams) => void;
+  readonly onSubresourceVerified?: (info: FirefoxVerifiedDocCallbackParams) => void;
   readonly reportEndpointUrl: string;
   readonly reportSpkiPins: readonly string[];
   readonly onReportSpkiMismatch: () => void;
@@ -243,6 +245,13 @@ export function installFirefoxVerifiers(params: {
               origin,
               matchedRelease: stillAccepted,
             });
+          } else {
+            params.onSubresourceVerified?.({
+              tabId: details.tabId,
+              documentId: docId,
+              origin,
+              matchedRelease: stillAccepted,
+            });
           }
         } else {
           filter.write(decision.stubBytes);
@@ -276,6 +285,13 @@ export function installFirefoxVerifiers(params: {
     };
 
     filter.onerror = () => {
+      if (boundDocId !== null) {
+        params.onMainFrameRequestError?.({
+          tabId: details.tabId,
+          documentId: boundDocId,
+          origin,
+        });
+      }
       filter.disconnect();
     };
   };

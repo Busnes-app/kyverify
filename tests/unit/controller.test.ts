@@ -2403,3 +2403,205 @@ test("cached envelopes per channel are strictly bounded when releases advance wi
     newestSeq - MAX_CACHED_ENVELOPES_PER_CHANNEL + 1,
   );
 });
+
+test("Firefox tracks every release used by a document and invalidates when a stylesheet release retires", async () => {
+  const fx = await makeTestTrustFixture();
+  const html42 = utf8ToBytes("<!doctype html><html><body>rel-42</body></html>");
+  const css40 = utf8ToBytes("body { color: #404040; }");
+  const css42 = utf8ToBytes("body { color: #424242; }");
+
+  const env40 = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      version: "2026.12.0",
+      sequence: 40,
+      min_sequence: 35,
+      htmlBytes: utf8ToBytes("<!doctype html><html><body>rel-40</body></html>"),
+      cssBytes: css40,
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const env42 = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      version: "2026.12.2",
+      sequence: 42,
+      min_sequence: 35,
+      htmlBytes: html42,
+      cssBytes: css42,
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const env42Tight = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      version: "2026.12.2",
+      sequence: 42,
+      min_sequence: 41, // retires 40 while retaining 42!
+      htmlBytes: html42,
+      cssBytes: css42,
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let retired40 = false;
+  const fake = createFakeExtensionApi({ firefox: true });
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "firefox", majorVersion: "151" },
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(retired40 ? [env42Tight] : [env42, env40]), {
+          status: 200,
+        });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  // 1. Main frame loads release-42 HTML.
+  await fake.triggerBeforeRequest({
+    requestId: "req-ff-html-42",
+    url: "https://drive.zentri.me/",
+    tabId: 60,
+    frameId: 0,
+    type: "main_frame",
+  });
+  const htmlRec = fake.getFilterRecord("req-ff-html-42");
+  assert.ok(htmlRec);
+  htmlRec.filter.ondata?.({ data: toBufferSource(html42) });
+  htmlRec.filter.onstop?.();
+  await new Promise((r) => setTimeout(r, 30));
+
+  // 2. Document loads release-40 stylesheet (/assets/index-77d0.css).
+  await fake.triggerBeforeRequest({
+    requestId: "req-ff-css-40",
+    url: "https://drive.zentri.me/assets/index-77d0.css",
+    tabId: 60,
+    frameId: 0,
+    type: "stylesheet",
+  });
+  const cssRec = fake.getFilterRecord("req-ff-css-40");
+  assert.ok(cssRec);
+  cssRec.filter.ondata?.({ data: toBufferSource(css40) });
+  cssRec.filter.onstop?.();
+  await new Promise((r) => setTimeout(r, 30));
+
+  // Document is verified while both 42 and 40 are above floor 35.
+  const beforeHello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      tab: { id: 60, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(beforeHello.verified, true);
+
+  // 3. Advance floor to 41 (retiring release-40 stylesheet while retaining release-42 HTML)!
+  retired40 = true;
+  await controller.maybeRefreshOrigin(
+    {
+      origin: "https://drive.zentri.me",
+      app: "kydrive-web",
+      channel: "stable",
+      source: "builtin",
+    },
+    true,
+  );
+
+  // Document MUST lose verified status and badge updates to OLD!
+  const afterHello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      tab: { id: 60, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(afterHello.verified, false);
+  assert.equal(fake.badgeByTab.get(60), "OLD");
+});
+
+test("Firefox preserves in-flight filter documentId when onCommitted fires before filter.onstop", async () => {
+  const fx = await makeTestTrustFixture();
+  const goodHtml = utf8ToBytes("<!doctype html><html><body>streaming-verified</body></html>");
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 42, min_sequence: 39, htmlBytes: goodHtml }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  const fake = createFakeExtensionApi({ firefox: true });
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "firefox", majorVersion: "151" },
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  // 1. Main frame request starts and receives partial bytes, NOT stopped yet.
+  await fake.triggerBeforeRequest({
+    requestId: "req-ff-early-commit",
+    url: "https://drive.zentri.me/",
+    tabId: 61,
+    frameId: 0,
+    type: "main_frame",
+  });
+  const filterRec = fake.getFilterRecord("req-ff-early-commit");
+  assert.ok(filterRec);
+  filterRec.filter.ondata?.({ data: toBufferSource(goodHtml) });
+
+  // 2. Firefox emits webNavigation.onCommitted BEFORE filter.onstop completes!
+  await controller.handleMainFrameCommit({
+    tabId: 61,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+  });
+
+  // Still unknown while hashing hasn't completed.
+  const midHello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      tab: { id: 61, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(midHello.verified, false);
+
+  // 3. filter.onstop completes -> MUST transition cleanly to verified!
+  filterRec.filter.onstop?.();
+  await new Promise((r) => setTimeout(r, 30));
+
+  const afterHello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      tab: { id: 61, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean; readonly status?: { readonly version: string } };
+  assert.equal(afterHello.verified, true);
+  assert.equal(afterHello.status?.version, "2026.12.1");
+});

@@ -168,6 +168,14 @@ export class KyVerifyController {
   private dnrGeneration = 0;
   private installedDnrByOrigin = new Map<string, InstalledOriginPolicy>();
   private pendingMainFramePolicyByTab = new Map<number, PendingMainFramePolicy>();
+  private inFlightFirefoxMainFrameByTab = new Map<
+    number,
+    { readonly documentId: string; readonly origin: string; readonly app: KyAppId }
+  >();
+  private firefoxUsedSequencesByTab = new Map<
+    number,
+    { readonly documentId: string; readonly sequences: Set<number> }
+  >();
   private navCounter = 0;
 
   constructor(
@@ -739,6 +747,8 @@ export class KyVerifyController {
       this.verdicts.clearTab(tabId);
       this.verbLimiter.clearTab(tabId);
       this.pendingMainFramePolicyByTab.delete(tabId);
+      this.inFlightFirefoxMainFrameByTab.delete(tabId);
+      this.firefoxUsedSequencesByTab.delete(tabId);
     });
 
     // Live managed policy reload when Enterprise policy updates.
@@ -792,6 +802,18 @@ export class KyVerifyController {
         if (enrolled === undefined) {
           return;
         }
+        // Track the in-flight filter's bound docId and reset per-document
+        // verified release sequences so onCommitted arriving before filter.onstop
+        // preserves this exact documentId instead of replacing it.
+        this.inFlightFirefoxMainFrameByTab.set(info.tabId, {
+          documentId: info.documentId,
+          origin: info.origin,
+          app: enrolled.app,
+        });
+        this.firefoxUsedSequencesByTab.set(info.tabId, {
+          documentId: info.documentId,
+          sequences: new Set<number>(),
+        });
         // Reset previous navigation verdict immediately under the filter's bound docId.
         this.verdicts.resetForNavigation(
           { tabId: info.tabId, documentId: info.documentId },
@@ -801,7 +823,17 @@ export class KyVerifyController {
         // Kick off a bounded background refresh if the manifest TTL expired.
         void this.maybeRefreshOrigin(enrolled);
       },
+      onMainFrameRequestError: (info) => {
+        const current = this.inFlightFirefoxMainFrameByTab.get(info.tabId);
+        if (current?.documentId === info.documentId) {
+          this.inFlightFirefoxMainFrameByTab.delete(info.tabId);
+        }
+      },
       onMismatch: (info) => {
+        const current = this.inFlightFirefoxMainFrameByTab.get(info.tabId);
+        if (current?.documentId === info.documentId) {
+          this.inFlightFirefoxMainFrameByTab.delete(info.tabId);
+        }
         const res: { path: string; expected?: string; observed?: string } = {
           path: info.path,
         };
@@ -821,6 +853,10 @@ export class KyVerifyController {
         });
       },
       onMainFrameVerified: (info) => {
+        const currentInFlight = this.inFlightFirefoxMainFrameByTab.get(info.tabId);
+        if (currentInFlight?.documentId === info.documentId) {
+          this.inFlightFirefoxMainFrameByTab.delete(info.tabId);
+        }
         if (this.verdicts.getActiveDocumentId(info.tabId) !== info.documentId) {
           return;
         }
@@ -831,14 +867,24 @@ export class KyVerifyController {
         if (existing?.kind === "mismatch") {
           return;
         }
-        // Re-verify against current rollback floor and live accepted set before publishing.
+        // Record HTML sequence alongside any already-verified subresource sequences
+        // for this document, and re-verify ALL used sequences against the live floor
+        // and accepted set before publishing a verified verdict.
+        const usedTracker = this.firefoxUsedSequencesByTab.get(info.tabId);
+        const seqSet =
+          usedTracker?.documentId === info.documentId ? usedTracker.sequences : new Set<number>();
+        seqSet.add(info.matchedRelease.manifest.sequence);
+        this.firefoxUsedSequencesByTab.set(info.tabId, {
+          documentId: info.documentId,
+          sequences: seqSet,
+        });
+        const allUsedSeqs = [...seqSet].sort((a, b) => b - a);
+
         const fk = floorKey(info.matchedRelease.manifest.app, info.matchedRelease.manifest.channel);
         const liveFloor = this.floors[fk] ?? 0;
         const liveAccepted = this.verifiedByOrigin.get(info.origin) ?? [];
-        const stillLive = liveAccepted.some(
-          (v) => v.manifest.sequence === info.matchedRelease.manifest.sequence,
-        );
-        if (info.matchedRelease.manifest.sequence < liveFloor || !stillLive) {
+        const liveAcceptedSeqs = new Set(liveAccepted.map((r) => r.manifest.sequence));
+        if (allUsedSeqs.some((seq) => seq < liveFloor || !liveAcceptedSeqs.has(seq))) {
           return;
         }
         const v: DocumentVerdictState = {
@@ -848,12 +894,59 @@ export class KyVerifyController {
           version: info.matchedRelease.manifest.version,
           channel: info.matchedRelease.manifest.channel,
           sequence: info.matchedRelease.manifest.sequence,
-          permittedSequences: [info.matchedRelease.manifest.sequence],
+          permittedSequences: allUsedSeqs,
           commit: info.matchedRelease.manifest.source.commit,
           officialKyRelease: info.matchedRelease.officialKyRelease,
         };
         this.verdicts.setVerdict({ tabId: info.tabId, documentId: info.documentId }, v);
         void updateTabBadge(this.api, info.tabId, v);
+      },
+      onSubresourceVerified: (info) => {
+        if (this.verdicts.getActiveDocumentId(info.tabId) !== info.documentId) {
+          return;
+        }
+        const usedTracker = this.firefoxUsedSequencesByTab.get(info.tabId);
+        const seqSet =
+          usedTracker?.documentId === info.documentId ? usedTracker.sequences : new Set<number>();
+        const seq = info.matchedRelease.manifest.sequence;
+        seqSet.add(seq);
+        this.firefoxUsedSequencesByTab.set(info.tabId, {
+          documentId: info.documentId,
+          sequences: seqSet,
+        });
+
+        const existing = this.verdicts.getVerdict({
+          tabId: info.tabId,
+          documentId: info.documentId,
+        });
+        if (existing?.kind !== "verified" || existing.origin !== info.origin) {
+          return;
+        }
+        const fk = floorKey(existing.app, existing.channel);
+        const liveFloor = this.floors[fk] ?? 0;
+        const liveAccepted = this.verifiedByOrigin.get(info.origin) ?? [];
+        const liveAcceptedSeqs = new Set(liveAccepted.map((r) => r.manifest.sequence));
+        if (seq < liveFloor || !liveAcceptedSeqs.has(seq)) {
+          const outdated: DocumentVerdictState = {
+            kind: "outdated-release",
+            origin: existing.origin,
+            app: existing.app,
+            channel: existing.channel,
+            sequence: seq,
+            effectiveFloor: liveFloor,
+            reason: `resource release sequence ${seq} is below floor ${liveFloor}`,
+          };
+          this.verdicts.setVerdict({ tabId: info.tabId, documentId: info.documentId }, outdated);
+          void updateTabBadge(this.api, info.tabId, outdated);
+          return;
+        }
+        if (!existing.permittedSequences.includes(seq)) {
+          const updated: DocumentVerdictState = {
+            ...existing,
+            permittedSequences: [...existing.permittedSequences, seq].sort((a, b) => b - a),
+          };
+          this.verdicts.setVerdict({ tabId: info.tabId, documentId: info.documentId }, updated);
+        }
       },
       reportEndpointUrl: this.reportPins.endpointUrl,
       reportSpkiPins: this.reportPins.spkiSha256Pins,
@@ -1037,7 +1130,25 @@ export class KyVerifyController {
         await updateTabBadge(this.api, details.tabId, existing);
         return;
       }
+      // Firefox can emit onCommitted before filter.onstop finishes downloading
+      // and hashing. If a matching in-flight main_frame filter is active for this
+      // tab/origin/app, preserve its bound documentId so onMainFrameVerified can
+      // complete verification once hashing finishes.
+      const inFlight = this.inFlightFirefoxMainFrameByTab.get(details.tabId);
+      if (
+        existing !== null &&
+        existing.kind === "unknown" &&
+        inFlight !== undefined &&
+        inFlight.origin === origin &&
+        inFlight.app === enrolled.app &&
+        this.verdicts.getActiveDocumentId(details.tabId) === inFlight.documentId
+      ) {
+        await updateTabBadge(this.api, details.tabId, null);
+        return;
+      }
       const fallbackDocId = this.nextDocId(details.tabId, details.documentId);
+      this.inFlightFirefoxMainFrameByTab.delete(details.tabId);
+      this.firefoxUsedSequencesByTab.delete(details.tabId);
       this.verdicts.resetForNavigation(
         { tabId: details.tabId, documentId: fallbackDocId },
         origin,
