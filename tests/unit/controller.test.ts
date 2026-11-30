@@ -61,7 +61,13 @@ function createFakeExtensionApi(options: {
   let registeredScripts: Array<{ readonly id: string; readonly matches: readonly string[] }> = [];
   const filtersByReqId = new Map<
     string,
-    { readonly chunks: Uint8Array[]; closed: boolean; disconnected: boolean; filter: StreamFilter }
+    {
+      readonly chunks: Uint8Array[];
+      closed: boolean;
+      disconnected: boolean;
+      filter: StreamFilter;
+      readonly done: Promise<void>;
+    }
   >();
 
   const api: WebExtensionApi = {
@@ -174,11 +180,16 @@ function createFakeExtensionApi(options: {
       ...(options.firefox
         ? {
             filterResponseData: (requestId: string): StreamFilter => {
+              let resolveDone!: () => void;
+              const done = new Promise<void>((resolve) => {
+                resolveDone = resolve;
+              });
               const record = {
                 chunks: [] as Uint8Array[],
                 closed: false,
                 disconnected: false,
                 filter: null as unknown as StreamFilter,
+                done,
               };
               const filter: StreamFilter = {
                 ondata: null,
@@ -192,9 +203,11 @@ function createFakeExtensionApi(options: {
                 },
                 close: () => {
                   record.closed = true;
+                  resolveDone();
                 },
                 disconnect: () => {
                   record.disconnected = true;
+                  resolveDone();
                 },
               };
               record.filter = filter;
@@ -229,6 +242,16 @@ function createFakeExtensionApi(options: {
 }
 
 let chromeNavReqCounter = 1;
+
+async function waitForFilterDone(rec: { readonly done: Promise<void> }): Promise<void> {
+  await rec.done;
+  // Let synchronous callbacks triggered immediately after filter.close()
+  // (such as badge updates and mismatch storage writes) settle.
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
+
 async function navigateChrome(
   fake: ReturnType<typeof createFakeExtensionApi>,
   controller: KyVerifyController,
@@ -332,8 +355,8 @@ test("Firefox filterResponseData verdict survives webNavigation.onCommitted and 
   assert.ok(filterRec);
   filterRec.filter.ondata?.({ data: toBufferSource(goodHtml) });
   filterRec.filter.onstop?.();
-  // Allow async SHA-384 verification inside filter.onstop to settle.
-  await new Promise((r) => setTimeout(r, 30));
+  // Wait for explicit filter completion after async SHA-384 verification.
+  await waitForFilterDone(filterRec);
   assert.equal(filterRec.closed, true);
 
   // 2. Subsequent webNavigation.onCommitted WITHOUT documentId MUST preserve verified verdict.
@@ -638,7 +661,7 @@ test("Firefox preserves CSP enforcement and stubs tampered HTML for oversized en
   const hostileHtml = utf8ToBytes("<html><script>steal()</script></html>");
   rec.filter.ondata?.({ data: toBufferSource(hostileHtml) });
   rec.filter.onstop?.();
-  await new Promise((r) => setTimeout(r, 30));
+  await waitForFilterDone(rec);
 
   assert.equal(rec.closed, true);
   const writtenText = bytesToUtf8(rec.chunks[0] ?? new Uint8Array(0));
@@ -846,7 +869,7 @@ test("Firefox defers interception until enrollment loads and blocks tampered HTM
 
   await initPromise;
   const resolvedHeaders = await headerPromise;
-  await new Promise((r) => setTimeout(r, 30));
+  await waitForFilterDone(filterRec);
 
   // Managed origin received enforced CSP + blocked HTML stub (NO hostile script passed through!).
   assert.ok(resolvedHeaders && resolvedHeaders.responseHeaders);
@@ -1509,10 +1532,15 @@ test("Firefox blocks obsolete response if rollback floor advances during async S
   const hashGate = new Promise<void>((r) => {
     releaseHash = r;
   });
+  let markHashPaused!: () => void;
+  const hashPaused = new Promise<void>((r) => {
+    markHashPaused = r;
+  });
   let pausedOnce = false;
   globalThis.crypto.subtle.digest = (async (alg: AlgorithmIdentifier, data: BufferSource) => {
     if (!pausedOnce && alg === "SHA-384") {
       pausedOnce = true;
+      markHashPaused();
       await hashGate;
     }
     return origDigest(alg, data);
@@ -1530,7 +1558,7 @@ test("Firefox blocks obsolete response if rollback floor advances during async S
     assert.ok(rec);
     rec.filter.ondata?.({ data: toBufferSource(oldHtml) });
     rec.filter.onstop?.();
-    await new Promise((r) => setTimeout(r, 20));
+    await hashPaused;
     assert.equal(pausedOnce, true);
 
     // While SHA-384 is paused, sibling origin advances floor to 43 (retiring #40)!
@@ -1547,7 +1575,7 @@ test("Firefox blocks obsolete response if rollback floor advances during async S
 
     // Resume hashing -> response MUST be stubbed (NEVER released) and NOT verified!
     releaseHash();
-    await new Promise((r) => setTimeout(r, 40));
+    await waitForFilterDone(rec);
 
     assert.equal(rec.closed, true);
     const written = bytesToUtf8(rec.chunks[0] ?? new Uint8Array(0));
@@ -2537,7 +2565,7 @@ test("Firefox tracks every release used by a document and invalidates when a sty
   assert.ok(htmlRec);
   htmlRec.filter.ondata?.({ data: toBufferSource(html42) });
   htmlRec.filter.onstop?.();
-  await new Promise((r) => setTimeout(r, 30));
+  await waitForFilterDone(htmlRec);
 
   // 2. Document loads release-40 stylesheet (/assets/index-77d0.css).
   await fake.triggerBeforeRequest({
@@ -2551,7 +2579,7 @@ test("Firefox tracks every release used by a document and invalidates when a sty
   assert.ok(cssRec);
   cssRec.filter.ondata?.({ data: toBufferSource(css40) });
   cssRec.filter.onstop?.();
-  await new Promise((r) => setTimeout(r, 30));
+  await waitForFilterDone(cssRec);
 
   // Document is verified while both 42 and 40 are above floor 35.
   const beforeHello = (await controller.handleMessage(
@@ -2651,7 +2679,7 @@ test("Firefox preserves in-flight filter documentId when onCommitted fires befor
 
   // 3. filter.onstop completes -> MUST transition cleanly to verified!
   filterRec.filter.onstop?.();
-  await new Promise((r) => setTimeout(r, 30));
+  await waitForFilterDone(filterRec);
 
   const afterHello = (await controller.handleMessage(
     { type: "kyverify:cs:hello" },
@@ -2721,7 +2749,7 @@ test("Firefox history and bfcache restores of a retired document after visiting 
   assert.ok(recA);
   recA.filter.ondata?.({ data: toBufferSource(html40) });
   recA.filter.onstop?.();
-  await new Promise((r) => setTimeout(r, 30));
+  await waitForFilterDone(recA);
   await controller.handleMainFrameCommit({
     tabId: 70,
     frameId: 0,
@@ -2762,7 +2790,7 @@ test("Firefox history and bfcache restores of a retired document after visiting 
   assert.ok(recB);
   recB.filter.ondata?.({ data: toBufferSource(html42) });
   recB.filter.onstop?.();
-  await new Promise((r) => setTimeout(r, 30));
+  await waitForFilterDone(recB);
   await controller.handleMainFrameCommit({
     tabId: 70,
     frameId: 0,
@@ -2812,7 +2840,7 @@ test("Firefox history and bfcache restores of a retired document after visiting 
   assert.ok(recB2);
   recB2.filter.ondata?.({ data: toBufferSource(html42) });
   recB2.filter.onstop?.();
-  await new Promise((r) => setTimeout(r, 30));
+  await waitForFilterDone(recB2);
   await controller.handleMainFrameCommit({
     tabId: 70,
     frameId: 0,
@@ -3050,7 +3078,7 @@ test("stale Firefox subresource mismatch from previous document does not clobber
   assert.ok(docARec);
   docARec.filter.ondata?.({ data: toBufferSource(goodHtml) });
   docARec.filter.onstop?.();
-  await new Promise((r) => setTimeout(r, 30));
+  await waitForFilterDone(docARec);
 
   await fake.triggerBeforeRequest({
     requestId: "req-doc-a-slow-css",
@@ -3074,13 +3102,13 @@ test("stale Firefox subresource mismatch from previous document does not clobber
   assert.ok(docBRec);
   docBRec.filter.ondata?.({ data: toBufferSource(goodHtml) });
   docBRec.filter.onstop?.();
-  await new Promise((r) => setTimeout(r, 30));
+  await waitForFilterDone(docBRec);
   assert.equal(fake.badgeByTab.get(80), "OK");
 
   // 3. Now Doc A's stale stylesheet finishes with tampered bytes -> MUST NOT clobber Doc B's verdict or badge!
   slowCssRec.filter.ondata?.({ data: toBufferSource(utf8ToBytes("body { color: red; /* tampered */ }")) });
   slowCssRec.filter.onstop?.();
-  await new Promise((r) => setTimeout(r, 30));
+  await waitForFilterDone(slowCssRec);
 
   assert.equal(fake.badgeByTab.get(80), "OK");
   const docBHello = (await controller.handleMessage(
@@ -3634,7 +3662,7 @@ test("Firefox stale mismatch completing after navigation to a non-enrolled origi
   // 3. Old response finishes with tampered bytes -> MUST NOT recreate verdict or set "!" badge on unrelated.example!
   rec.filter.ondata?.({ data: toBufferSource(utf8ToBytes("<html><script>bad()</script></html>")) });
   rec.filter.onstop?.();
-  await new Promise((r) => setTimeout(r, 40));
+  await waitForFilterDone(rec);
 
   assert.equal(fake.badgeByTab.get(97), "");
   const popup = (await controller.handleMessage(
@@ -4307,4 +4335,108 @@ test("storage write failure during refresh still syncs DNR rules on a subsequent
     },
   )) as { readonly verified: boolean };
   assert.equal(hello.verified, true);
+});
+
+test("failed user origin enrollment and removal do not mutate in-memory state or leak into subsequent saves", async () => {
+  const fx = await makeTestTrustFixture();
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let failUserOriginsSaveOnce = false;
+  const fake = createFakeExtensionApi({ firefox: false });
+  const origSet = fake.api.storage.local.set;
+  fake.api.storage.local.set = async (items) => {
+    if (failUserOriginsSaveOnce && "kyverify.userOrigins" in items) {
+      failUserOriginsSaveOnce = false;
+      throw new Error("user-origins-storage-write-failed");
+    }
+    return origSet(items);
+  };
+
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web") || url.includes("/.well-known/kyverify/")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  // 1. Failing enrollment of origin A must NOT leave A in memory.
+  failUserOriginsSaveOnce = true;
+  await assert.rejects(
+    () =>
+      controller.handleMessage(
+        {
+          type: "kyverify:ui:enrol-origin",
+          origin: "https://drive.fail-enrol.example",
+          app: "kydrive-web",
+          channel: "stable",
+        },
+        { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+      ),
+    /user-origins-storage-write-failed/,
+  );
+
+  // Enrolling origin B succeeds -> ONLY B is enrolled and persisted (never A!).
+  const enrolB = (await controller.handleMessage(
+    {
+      type: "kyverify:ui:enrol-origin",
+      origin: "https://drive.ok-enrol.example",
+      app: "kydrive-web",
+      channel: "stable",
+    },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  )) as { readonly ok: boolean };
+  assert.equal(enrolB.ok, true);
+
+  const stateAfterEnrol = (await controller.handleMessage(
+    { type: "kyverify:ui:get-settings-state" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  )) as { readonly enrolledOrigins: readonly { readonly origin: string }[] };
+  const originsAfterEnrol = stateAfterEnrol.enrolledOrigins.map((o) => o.origin);
+  assert.equal(originsAfterEnrol.includes("https://drive.fail-enrol.example"), false);
+  assert.equal(originsAfterEnrol.includes("https://drive.ok-enrol.example"), true);
+
+  // 2. Failing removal of origin B must NOT drop B from memory.
+  failUserOriginsSaveOnce = true;
+  await assert.rejects(
+    () =>
+      controller.handleMessage(
+        {
+          type: "kyverify:ui:remove-origin",
+          origin: "https://drive.ok-enrol.example",
+        },
+        { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+      ),
+    /user-origins-storage-write-failed/,
+  );
+
+  // Enrolling origin C succeeds -> BOTH B and C stay enrolled and persisted!
+  const enrolC = (await controller.handleMessage(
+    {
+      type: "kyverify:ui:enrol-origin",
+      origin: "https://drive.third-enrol.example",
+      app: "kydrive-web",
+      channel: "stable",
+    },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  )) as { readonly ok: boolean };
+  assert.equal(enrolC.ok, true);
+
+  const stateAfterRemoveFail = (await controller.handleMessage(
+    { type: "kyverify:ui:get-settings-state" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  )) as { readonly enrolledOrigins: readonly { readonly origin: string }[] };
+  const originsAfterRemoveFail = stateAfterRemoveFail.enrolledOrigins.map((o) => o.origin);
+  assert.equal(originsAfterRemoveFail.includes("https://drive.ok-enrol.example"), true);
+  assert.equal(originsAfterRemoveFail.includes("https://drive.third-enrol.example"), true);
 });

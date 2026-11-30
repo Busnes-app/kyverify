@@ -164,6 +164,7 @@ export class KyVerifyController {
   private zentriSendQueue: Promise<void> = Promise.resolve();
   private zentriPrefQueue: Promise<void> = Promise.resolve();
   private mismatchSaveQueue: Promise<void> = Promise.resolve();
+  private userOriginsQueue: Promise<void> = Promise.resolve();
   private zentriPreference: ZentriReportPreference = "ask";
   private zentriRateHistory: RateLimitEntry[] = [];
   private firstRunDismissed = false;
@@ -305,6 +306,17 @@ export class KyVerifyController {
     const prev = this.zentriSendQueue;
     let release!: () => void;
     this.zentriSendQueue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return prev.then(fn).finally(() => {
+      release();
+    });
+  }
+
+  private withUserOriginsLock<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = this.userOriginsQueue;
+    let release!: () => void;
+    this.userOriginsQueue = new Promise<void>((resolve) => {
       release = resolve;
     });
     return prev.then(fn).finally(() => {
@@ -1876,16 +1888,22 @@ export class KyVerifyController {
           channel: channelRaw,
           source: "user",
         };
-        this.userOrigins = [
-          ...this.userOrigins.filter((o) => o.origin !== normalized),
-          entry,
-        ];
-        await saveUserOrigins(this.api, this.userOrigins);
-        this.enrolledOrigins = resolveEnrolledOrigins(this.managedConfig.origins, this.userOrigins);
-        this.verifiedByOrigin.delete(normalized);
-        this.summaryByOrigin.delete(normalized);
-        this.lastRefreshByOrigin.delete(normalized);
-        this.inFlightRefreshByOrigin.delete(normalized);
+        await this.withUserOriginsLock(async () => {
+          const nextUserOrigins = [
+            ...this.userOrigins.filter((o) => o.origin !== normalized),
+            entry,
+          ];
+          await saveUserOrigins(this.api, nextUserOrigins);
+          this.userOrigins = nextUserOrigins;
+          this.enrolledOrigins = resolveEnrolledOrigins(
+            this.managedConfig.origins,
+            this.userOrigins,
+          );
+          this.verifiedByOrigin.delete(normalized);
+          this.summaryByOrigin.delete(normalized);
+          this.lastRefreshByOrigin.delete(normalized);
+          this.inFlightRefreshByOrigin.delete(normalized);
+        });
         await this.invalidateUnmatchedEnrollmentVerdicts();
 
         // Spec §3: clear service workers and HTTP cache on enrolment, install
@@ -1910,13 +1928,19 @@ export class KyVerifyController {
         if (normalized === null) {
           return { ok: false, error: "invalid-origin" };
         }
-        this.userOrigins = this.userOrigins.filter((o) => o.origin !== normalized);
-        await saveUserOrigins(this.api, this.userOrigins);
-        this.enrolledOrigins = resolveEnrolledOrigins(this.managedConfig.origins, this.userOrigins);
-        this.verifiedByOrigin.delete(normalized);
-        this.summaryByOrigin.delete(normalized);
-        this.lastRefreshByOrigin.delete(normalized);
-        this.inFlightRefreshByOrigin.delete(normalized);
+        await this.withUserOriginsLock(async () => {
+          const nextUserOrigins = this.userOrigins.filter((o) => o.origin !== normalized);
+          await saveUserOrigins(this.api, nextUserOrigins);
+          this.userOrigins = nextUserOrigins;
+          this.enrolledOrigins = resolveEnrolledOrigins(
+            this.managedConfig.origins,
+            this.userOrigins,
+          );
+          this.verifiedByOrigin.delete(normalized);
+          this.summaryByOrigin.delete(normalized);
+          this.lastRefreshByOrigin.delete(normalized);
+          this.inFlightRefreshByOrigin.delete(normalized);
+        });
         await this.invalidateUnmatchedEnrollmentVerdicts();
         await syncEnrolledContentScripts(this.api, this.enrolledOrigins);
         await this.syncEnforcementRules();
