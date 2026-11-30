@@ -45,6 +45,7 @@ export type DocumentVerdictState =
       readonly kind: "mismatch";
       readonly origin: string;
       readonly app: KyAppId;
+      readonly channel?: ReleaseChannel;
       readonly mismatchKind: MismatchKind;
       readonly recordId: string;
       readonly reason: string;
@@ -180,11 +181,8 @@ export class DocumentVerdictStore {
       const enrolled = enrolledOrigins.get(state.origin);
       const channelMismatch =
         enrolled !== undefined &&
-        ((state.kind === "verified" || state.kind === "outdated-release")
-          ? state.channel !== enrolled.channel
-          : state.kind === "unknown" &&
-            state.channel !== undefined &&
-            state.channel !== enrolled.channel);
+        state.channel !== undefined &&
+        state.channel !== enrolled.channel;
       if (enrolled === undefined || state.app !== enrolled.app || channelMismatch) {
         this.byDoc.delete(fullKey);
         const colonIdx = fullKey.indexOf(":");

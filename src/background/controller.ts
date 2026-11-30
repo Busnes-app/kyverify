@@ -178,6 +178,8 @@ export class KyVerifyController {
   private dnrSyncDirty = false;
   private dnrSyncInFlight = false;
   private dnrSyncNeedsRetry = false;
+  private contentScriptSyncPromise: Promise<void> | null = null;
+  private contentScriptSyncDirty = false;
   private dnrGeneration = 0;
   private installedDnrByOrigin = new Map<string, InstalledOriginPolicy>();
   private pendingMainFramePolicyByTab = new Map<number, PendingMainFramePolicy>();
@@ -388,9 +390,32 @@ export class KyVerifyController {
     await this.syncEnforcementRules();
 
     await this.refreshAllOrigins();
-    await syncEnrolledContentScripts(this.api, this.enrolledOrigins);
+    await this.syncContentScripts();
     await this.syncEnforcementRules();
     this.initCompleted = true;
+  }
+
+  /**
+   * Serialized content-script registration so concurrent origin enrollments or
+   * managed policy updates never overlap unregister/register calls or install
+   * stale snapshots out of order.
+   */
+  private syncContentScripts(): Promise<void> {
+    this.contentScriptSyncDirty = true;
+    if (this.contentScriptSyncPromise !== null) {
+      return this.contentScriptSyncPromise;
+    }
+    const run = (async () => {
+      while (this.contentScriptSyncDirty) {
+        this.contentScriptSyncDirty = false;
+        const snapshot = new Map(this.enrolledOrigins);
+        await syncEnrolledContentScripts(this.api, snapshot);
+      }
+    })().finally(() => {
+      this.contentScriptSyncPromise = null;
+    });
+    this.contentScriptSyncPromise = run;
+    return run;
   }
 
   private async propagateFloorAdvance(
@@ -721,6 +746,7 @@ export class KyVerifyController {
       kind: "mismatch",
       origin: params.origin,
       app,
+      channel,
       mismatchKind: params.kind,
       recordId,
       reason: params.reason,
@@ -968,7 +994,7 @@ export class KyVerifyController {
           }
           await this.syncEnforcementRules();
           await this.refreshAllOrigins();
-          await syncEnrolledContentScripts(this.api, this.enrolledOrigins);
+          await this.syncContentScripts();
           await this.syncEnforcementRules();
         })();
       }
@@ -1970,7 +1996,7 @@ export class KyVerifyController {
         await this.refreshOrigin(entry);
         await saveFloors(this.api, this.floors, this.highestSeen);
         await saveCachedEnvelopes(this.api, this.cachedEnvelopes);
-        await syncEnrolledContentScripts(this.api, this.enrolledOrigins);
+        await this.syncContentScripts();
         await this.syncEnforcementRules();
         return { ok: true, entry };
       }
@@ -2006,7 +2032,7 @@ export class KyVerifyController {
           return { ok: false, error: "origin-controlled-by-builtin-or-policy" };
         }
         await this.invalidateUnmatchedEnrollmentVerdicts();
-        await syncEnrolledContentScripts(this.api, this.enrolledOrigins);
+        await this.syncContentScripts();
         await this.syncEnforcementRules();
         return { ok: true };
       }

@@ -4899,3 +4899,215 @@ test("Firefox coordinates refresh and header/body policy snapshots so v2 HTML is
   assert.equal(hello2.verified, true);
   assert.equal(hello2.status?.version, "2026.12.2");
 });
+
+test("switching an origin from beta to stable invalidates an active beta mismatch verdict and clears its badge", async () => {
+  const fx = await makeTestTrustFixture();
+  const envBeta = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      app: "kydrive-web",
+      channel: "beta",
+      version: "2026.12.1-beta",
+      sequence: 41,
+      min_sequence: 35,
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const envStable = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      app: "kydrive-web",
+      channel: "stable",
+      version: "2026.12.2",
+      sequence: 42,
+      min_sequence: 35,
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let selfHostChannel: "beta" | "stable" = "beta";
+  const fake = createFakeExtensionApi({ firefox: false });
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url.includes("/beta.json")) {
+        return new Response(JSON.stringify(envBeta), { status: 200 });
+      }
+      if (url.startsWith("https://drive.mismatch-switch.example/")) {
+        return new Response(
+          JSON.stringify(selfHostChannel === "beta" ? envBeta : envStable),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/stable.json")) {
+        return new Response(JSON.stringify(envStable), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  await controller.handleMessage(
+    {
+      type: "kyverify:ui:enrol-origin",
+      origin: "https://drive.mismatch-switch.example",
+      app: "kydrive-web",
+      channel: "beta",
+    },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  );
+
+  await navigateChrome(fake, controller, {
+    tabId: 108,
+    frameId: 0,
+    url: "https://drive.mismatch-switch.example/",
+    documentId: "doc-beta-mismatch",
+  });
+
+  // Trigger a mismatch on the beta document -> sets red "!" badge and beta mismatch verdict.
+  await controller.handleMessage(
+    { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/beta-bad.js" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.mismatch-switch.example",
+      url: "https://drive.mismatch-switch.example/",
+      frameId: 0,
+      documentId: "doc-beta-mismatch",
+      tab: { id: 108, url: "https://drive.mismatch-switch.example/" },
+    },
+  );
+  assert.equal(fake.badgeByTab.get(108), "!");
+
+  // Switch the origin from beta -> stable -> MUST invalidate the beta mismatch verdict and clear badge!
+  selfHostChannel = "stable";
+  await controller.handleMessage(
+    {
+      type: "kyverify:ui:enrol-origin",
+      origin: "https://drive.mismatch-switch.example",
+      app: "kydrive-web",
+      channel: "stable",
+    },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  );
+  assert.equal(fake.badgeByTab.get(108), "");
+
+  // A subsequent mismatch on a new stable document must attribute to stable (42), never beta (41).
+  await navigateChrome(fake, controller, {
+    tabId: 108,
+    frameId: 0,
+    url: "https://drive.mismatch-switch.example/",
+    documentId: "doc-stable-after",
+  });
+  await controller.handleMessage(
+    { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/stable-bad.js" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.mismatch-switch.example",
+      url: "https://drive.mismatch-switch.example/",
+      frameId: 0,
+      documentId: "doc-stable-after",
+      tab: { id: 108, url: "https://drive.mismatch-switch.example/" },
+    },
+  );
+
+  const settings = (await controller.handleMessage(
+    { type: "kyverify:ui:get-settings-state" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  )) as { readonly mismatchRecords: readonly LocalMismatchRecord[] };
+  assert.equal(settings.mismatchRecords[0]?.channel, "stable");
+  assert.equal(settings.mismatchRecords[0]?.sequence, 42);
+});
+
+test("concurrent origin enrollments serialize content-script registration without overlapping unregisters", async () => {
+  const fx = await makeTestTrustFixture();
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let holdUnregisterOnce = false;
+  let markUnregisterStarted!: () => void;
+  const unregisterStarted = new Promise<void>((r) => {
+    markUnregisterStarted = r;
+  });
+  let releaseUnregister!: () => void;
+  const unregisterGate = new Promise<void>((r) => {
+    releaseUnregister = r;
+  });
+
+  const fake = createFakeExtensionApi({ firefox: false });
+  let scriptPresent = false;
+  const origRegister = fake.api.scripting!.registerContentScripts;
+  const origUnregister = fake.api.scripting!.unregisterContentScripts;
+  fake.api.scripting!.registerContentScripts = async (scripts) => {
+    await origRegister(scripts);
+    scriptPresent = true;
+  };
+  fake.api.scripting!.unregisterContentScripts = async (filter) => {
+    if (!scriptPresent) {
+      throw new Error("Nonexistent script ID: overlapping unregister");
+    }
+    if (holdUnregisterOnce) {
+      holdUnregisterOnce = false;
+      markUnregisterStarted();
+      await unregisterGate;
+    }
+    await origUnregister(filter);
+    scriptPresent = false;
+  };
+
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web") || url.includes("/.well-known/kyverify/")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  // Start enrolling origin A and hold its content-script unregister mid-flight.
+  holdUnregisterOnce = true;
+  const pA = controller.handleMessage(
+    {
+      type: "kyverify:ui:enrol-origin",
+      origin: "https://drive.concurrent-a.example",
+      app: "kydrive-web",
+      channel: "stable",
+    },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  );
+  await unregisterStarted;
+
+  // Concurrently enroll origin B while A's content-script sync is in flight!
+  const pB = controller.handleMessage(
+    {
+      type: "kyverify:ui:enrol-origin",
+      origin: "https://drive.concurrent-b.example",
+      app: "kydrive-web",
+      channel: "stable",
+    },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  );
+
+  releaseUnregister();
+  const [resA, resB] = (await Promise.all([pA, pB])) as [
+    { readonly ok: boolean },
+    { readonly ok: boolean },
+  ];
+  assert.equal(resA.ok, true);
+  assert.equal(resB.ok, true);
+
+  const matches = fake.getRegisteredScripts()[0]?.matches ?? [];
+  assert.equal(matches.includes("https://drive.concurrent-a.example/*"), true);
+  assert.equal(matches.includes("https://drive.concurrent-b.example/*"), true);
+});
