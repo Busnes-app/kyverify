@@ -170,6 +170,7 @@ export class KyVerifyController {
   private dnrSyncPromise: Promise<void> | null = null;
   private dnrSyncDirty = false;
   private dnrSyncInFlight = false;
+  private dnrSyncNeedsRetry = false;
   private dnrGeneration = 0;
   private installedDnrByOrigin = new Map<string, InstalledOriginPolicy>();
   private pendingMainFramePolicyByTab = new Map<number, PendingMainFramePolicy>();
@@ -304,6 +305,10 @@ export class KyVerifyController {
           }
           this.installedDnrByOrigin = nextInstalled;
           this.dnrInstalledReady = true;
+          this.dnrSyncNeedsRetry = false;
+        } catch (err: unknown) {
+          this.dnrSyncNeedsRetry = true;
+          throw err;
         } finally {
           this.dnrSyncInFlight = false;
         }
@@ -403,6 +408,9 @@ export class KyVerifyController {
     const hasAccepted = (this.verifiedByOrigin.get(enrolled.origin)?.length ?? 0) > 0;
     const cooldownMs = hasAccepted ? this.refreshIntervalMs : this.retryIntervalMs;
     if (!force && lastRefresh > 0 && elapsed < cooldownMs) {
+      if (this.dnrSyncNeedsRetry) {
+        await this.syncEnforcementRules();
+      }
       return false;
     }
 
@@ -411,7 +419,7 @@ export class KyVerifyController {
         const changed = await this.refreshOrigin(enrolled);
         await saveFloors(this.api, this.floors, this.highestSeen);
         await saveCachedEnvelopes(this.api, this.cachedEnvelopes);
-        if (changed) {
+        if (changed || this.dnrSyncNeedsRetry) {
           await this.syncEnforcementRules();
         }
         return changed;
@@ -630,7 +638,8 @@ export class KyVerifyController {
     }
     this.mismatchRecords = nextRecords;
     await saveMismatchRecords(this.api, this.mismatchRecords);
-    if (!isStaleDoc) {
+    const activeDocAfterSave = this.verdicts.getActiveDocumentId(params.tabId);
+    if (!isStaleDoc && (activeDocAfterSave === null || activeDocAfterSave === params.documentId)) {
       await updateTabBadge(this.api, params.tabId, verdict);
     }
     await showMismatchNotification(this.api, recordId, params.origin, params.kind);

@@ -3077,3 +3077,106 @@ test("stale Firefox subresource mismatch from previous document does not clobber
   )) as { readonly verified: boolean };
   assert.equal(docBHello.verified, true);
 });
+
+test("failed syncEnforcementRules during refresh is retried on subsequent refresh even when releases are unchanged", async () => {
+  const fx = await makeTestTrustFixture();
+  const envV1 = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      version: "2026.12.1",
+      sequence: 42,
+      min_sequence: 39,
+      scriptBytes: utf8ToBytes("console.log('v1');"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const envV2 = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      version: "2026.12.2",
+      sequence: 43,
+      min_sequence: 40,
+      scriptBytes: utf8ToBytes("console.log('v2');"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let serveV2 = false;
+  let failNextDnr = false;
+  const fake = createFakeExtensionApi({ firefox: false });
+  const origUpdate = fake.api.declarativeNetRequest!.updateDynamicRules;
+  fake.api.declarativeNetRequest!.updateDynamicRules = async (opts) => {
+    if (failNextDnr) {
+      failNextDnr = false;
+      throw new Error("transient DNR update failure");
+    }
+    return origUpdate(opts);
+  };
+
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(serveV2 ? envV2 : envV1), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+  const updatesAfterInit = fake.getDnrUpdates();
+
+  // First refresh publishes v2 in memory, then DNR update transiently rejects!
+  serveV2 = true;
+  failNextDnr = true;
+  await assert.rejects(
+    () =>
+      controller.maybeRefreshOrigin(
+        {
+          origin: "https://drive.zentri.me",
+          app: "kydrive-web",
+          channel: "stable",
+          source: "builtin",
+        },
+        true,
+      ),
+    /transient DNR update failure/,
+  );
+  assert.equal(fake.getDnrUpdates(), updatesAfterInit);
+
+  // Subsequent refresh sees identical v2 release set (changed=false), yet MUST retry DNR sync!
+  await controller.maybeRefreshOrigin(
+    {
+      origin: "https://drive.zentri.me",
+      app: "kydrive-web",
+      channel: "stable",
+      source: "builtin",
+    },
+    true,
+  );
+  assert.ok(fake.getDnrUpdates() > updatesAfterInit, "failed DNR sync must be retried");
+
+  // Navigation now verifies cleanly under the retried v2 DNR policy!
+  await navigateChrome(fake, controller, {
+    tabId: 85,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+    documentId: "doc-after-dnr-retry",
+  });
+  const hello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-after-dnr-retry",
+      tab: { id: 85, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean; readonly status?: { readonly version: string } };
+  assert.equal(hello.verified, true);
+  assert.equal(hello.status?.version, "2026.12.2");
+});
