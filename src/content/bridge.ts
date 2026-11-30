@@ -52,6 +52,7 @@ function initBridge(): void {
   // 3. bfcache restore check (spec §11).
   let activeBgPort: ExtensionPort | null = null;
   let activePagePort: MessagePort | null = null;
+  let verifiedDocumentId: string | null = null;
 
   const closeBridgePorts = (): void => {
     if (activeBgPort !== null) {
@@ -67,7 +68,10 @@ function initBridge(): void {
   window.addEventListener("pageshow", (event) => {
     if (event.persisted) {
       void api.runtime
-        .sendMessage({ type: "kyverify:cs:bfcache-restore" })
+        .sendMessage({
+          type: "kyverify:cs:bfcache-restore",
+          ...(verifiedDocumentId !== null ? { documentId: verifiedDocumentId } : {}),
+        })
         .then((res) => {
           const obj = res as { readonly verified?: boolean } | null;
           if (obj?.verified !== true) {
@@ -108,11 +112,15 @@ function initBridge(): void {
         const reply = res as {
           readonly ok?: boolean;
           readonly verified?: boolean;
+          readonly documentId?: string;
           readonly status?: VerifiedPageStatus;
         } | null;
         if (reply?.ok !== true || reply.verified !== true || reply.status === undefined) {
           // Unverified / red / unknown documents get NO response.
           return;
+        }
+        if (typeof reply.documentId === "string" && reply.documentId.length > 0) {
+          verifiedDocumentId = reply.documentId;
         }
 
         const bgPort = api.runtime.connect({ name: PAGE_PORT_NAME });

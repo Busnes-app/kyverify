@@ -172,6 +172,10 @@ export class KyVerifyController {
     number,
     { readonly documentId: string; readonly origin: string; readonly app: KyAppId }
   >();
+  private pendingFirefoxCommitByTab = new Map<
+    number,
+    { readonly documentId: string; readonly origin: string; readonly app: KyAppId; committed: boolean }
+  >();
   private firefoxUsedSequencesByTab = new Map<
     number,
     { readonly documentId: string; readonly sequences: Set<number> }
@@ -748,6 +752,7 @@ export class KyVerifyController {
       this.verbLimiter.clearTab(tabId);
       this.pendingMainFramePolicyByTab.delete(tabId);
       this.inFlightFirefoxMainFrameByTab.delete(tabId);
+      this.pendingFirefoxCommitByTab.delete(tabId);
       this.firefoxUsedSequencesByTab.delete(tabId);
     });
 
@@ -809,6 +814,12 @@ export class KyVerifyController {
           documentId: info.documentId,
           origin: info.origin,
           app: enrolled.app,
+        });
+        this.pendingFirefoxCommitByTab.set(info.tabId, {
+          documentId: info.documentId,
+          origin: info.origin,
+          app: enrolled.app,
+          committed: false,
         });
         this.firefoxUsedSequencesByTab.set(info.tabId, {
           documentId: info.documentId,
@@ -1115,39 +1126,54 @@ export class KyVerifyController {
     }
 
     // On Firefox, filterResponseData already reset the tab verdict at main_frame
-    // request start and published the verified/mismatch verdict under that exact
-    // navigation key before commit. Preserve that completed result (never wipe it
-    // back to unknown); only reset to unknown if no matching filter verdict exists
-    // for this origin (fail closed for any navigation that bypassed the filter).
+    // request start and created a one-shot pendingFirefoxCommit entry bound to
+    // that exact filtered navigation. Preserve the filter's verdict (completed or
+    // still in-flight) ONLY when that one-shot entry matches this commit; any
+    // second commit or history/bfcache restore without a fresh filter resets to
+    // unknown so a restored document can never inherit a prior document's verdict.
     if (this.isFirefox) {
       const existing = this.verdicts.getActiveTabVerdict(details.tabId);
+      const pendingCommit = this.pendingFirefoxCommitByTab.get(details.tabId);
+      const activeDocId = this.verdicts.getActiveDocumentId(details.tabId);
+      const docIdCompatible =
+        pendingCommit !== undefined &&
+        (details.documentId === undefined ||
+          pendingCommit.documentId === details.documentId ||
+          pendingCommit.documentId.startsWith("ff-"));
+
       if (
+        pendingCommit !== undefined &&
+        !pendingCommit.committed &&
+        pendingCommit.origin === origin &&
+        pendingCommit.app === enrolled.app &&
+        activeDocId === pendingCommit.documentId &&
+        docIdCompatible &&
         existing !== null &&
         existing.origin === origin &&
-        existing.app === enrolled.app &&
-        (existing.kind === "verified" || existing.kind === "mismatch")
+        existing.app === enrolled.app
       ) {
-        await updateTabBadge(this.api, details.tabId, existing);
-        return;
+        if (existing.kind === "verified" || existing.kind === "mismatch") {
+          pendingCommit.committed = true;
+          await updateTabBadge(this.api, details.tabId, existing);
+          return;
+        }
+        const inFlight = this.inFlightFirefoxMainFrameByTab.get(details.tabId);
+        if (
+          existing.kind === "unknown" &&
+          inFlight !== undefined &&
+          inFlight.documentId === pendingCommit.documentId &&
+          inFlight.origin === origin &&
+          inFlight.app === enrolled.app
+        ) {
+          pendingCommit.committed = true;
+          await updateTabBadge(this.api, details.tabId, null);
+          return;
+        }
       }
-      // Firefox can emit onCommitted before filter.onstop finishes downloading
-      // and hashing. If a matching in-flight main_frame filter is active for this
-      // tab/origin/app, preserve its bound documentId so onMainFrameVerified can
-      // complete verification once hashing finishes.
-      const inFlight = this.inFlightFirefoxMainFrameByTab.get(details.tabId);
-      if (
-        existing !== null &&
-        existing.kind === "unknown" &&
-        inFlight !== undefined &&
-        inFlight.origin === origin &&
-        inFlight.app === enrolled.app &&
-        this.verdicts.getActiveDocumentId(details.tabId) === inFlight.documentId
-      ) {
-        await updateTabBadge(this.api, details.tabId, null);
-        return;
-      }
+
       const fallbackDocId = this.nextDocId(details.tabId, details.documentId);
       this.inFlightFirefoxMainFrameByTab.delete(details.tabId);
+      this.pendingFirefoxCommitByTab.delete(details.tabId);
       this.firefoxUsedSequencesByTab.delete(details.tabId);
       this.verdicts.resetForNavigation(
         { tabId: details.tabId, documentId: fallbackDocId },
@@ -1433,7 +1459,12 @@ export class KyVerifyController {
         if (!auth.ok) {
           return { ok: false, verified: false };
         }
-        return { ok: true, verified: true, status: this.buildVerifiedPageStatus(auth.verdict) };
+        return {
+          ok: true,
+          verified: true,
+          documentId: auth.documentId,
+          status: this.buildVerifiedPageStatus(auth.verdict),
+        };
       }
 
       if (type === "kyverify:cs:sw-detected" && docId !== null) {
@@ -1463,12 +1494,56 @@ export class KyVerifyController {
       }
 
       if (type === "kyverify:cs:bfcache-restore") {
+        const claimedDocId =
+          typeof msg["documentId"] === "string" && msg["documentId"].length > 0
+            ? msg["documentId"]
+            : undefined;
+        // Bind restore verification strictly to the restored document's own ID.
+        // Never fall back to the tab's active document ID on Firefox, or a
+        // restored older document could inherit a newer document's green verdict.
+        const restoreDocId = ctx.documentId ?? claimedDocId;
+        const activeDocId = this.verdicts.getActiveDocumentId(ctx.tabId);
+        const claimedMatchesBrowserDoc =
+          ctx.documentId === undefined ||
+          claimedDocId === undefined ||
+          claimedDocId === ctx.documentId;
+
+        if (
+          restoreDocId === undefined ||
+          !claimedMatchesBrowserDoc ||
+          restoreDocId !== activeDocId
+        ) {
+          const enrolled = this.enrolledOrigins.get(ctx.senderOrigin);
+          if (enrolled !== undefined) {
+            const resetDocId = this.nextDocId(ctx.tabId);
+            this.inFlightFirefoxMainFrameByTab.delete(ctx.tabId);
+            this.pendingFirefoxCommitByTab.delete(ctx.tabId);
+            this.firefoxUsedSequencesByTab.delete(ctx.tabId);
+            this.verdicts.resetForNavigation(
+              { tabId: ctx.tabId, documentId: resetDocId },
+              ctx.senderOrigin,
+              enrolled.app,
+            );
+            await updateTabBadge(this.api, ctx.tabId, null);
+          }
+          return { ok: true, verified: false };
+        }
+
         const auth = authorizeVerifiedPageSender({
-          sender: ctx,
+          sender: {
+            ...ctx,
+            documentId: restoreDocId,
+            requireDocumentId: true,
+          },
           enrolledOrigins: this.enrolledOrigins,
           verdicts: this.verdicts,
         });
-        return { ok: true, verified: auth.ok };
+        if (!auth.ok) {
+          const current = this.verdicts.getVerdict({ tabId: ctx.tabId, documentId: restoreDocId });
+          await updateTabBadge(this.api, ctx.tabId, current);
+          return { ok: true, verified: false };
+        }
+        return { ok: true, verified: true };
       }
 
       return { ok: false, error: "unknown-cs-message" };

@@ -2605,3 +2605,184 @@ test("Firefox preserves in-flight filter documentId when onCommitted fires befor
   assert.equal(afterHello.verified, true);
   assert.equal(afterHello.status?.version, "2026.12.1");
 });
+
+test("Firefox history and bfcache restores of a retired document after visiting a newer verified document remain unverified", async () => {
+  const fx = await makeTestTrustFixture();
+  const html40 = utf8ToBytes("<!doctype html><html><body>rel-40</body></html>");
+  const html42 = utf8ToBytes("<!doctype html><html><body>rel-42</body></html>");
+  const env40 = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      version: "2026.12.0",
+      sequence: 40,
+      min_sequence: 35,
+      htmlBytes: html40,
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const env42 = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      version: "2026.12.2",
+      sequence: 42,
+      min_sequence: 41, // retires 40!
+      htmlBytes: html42,
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let serveNew42 = false;
+  const fake = createFakeExtensionApi({ firefox: true });
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "firefox", majorVersion: "151" },
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(serveNew42 ? env42 : env40), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  // 1. Tab 70 visits Doc A (release 40) -> verified.
+  await fake.triggerBeforeRequest({
+    requestId: "req-doc-a",
+    url: "https://drive.zentri.me/",
+    tabId: 70,
+    frameId: 0,
+    type: "main_frame",
+  });
+  const recA = fake.getFilterRecord("req-doc-a");
+  assert.ok(recA);
+  recA.filter.ondata?.({ data: toBufferSource(html40) });
+  recA.filter.onstop?.();
+  await new Promise((r) => setTimeout(r, 30));
+  await controller.handleMainFrameCommit({
+    tabId: 70,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+  });
+  const helloA = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      tab: { id: 70, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean; readonly documentId?: string };
+  assert.equal(helloA.verified, true);
+  assert.ok(helloA.documentId);
+
+  // 2. Release advances to 42 (floor 41 retires 40) and Tab 70 navigates to Doc B (release 42) -> verified.
+  serveNew42 = true;
+  await controller.maybeRefreshOrigin(
+    {
+      origin: "https://drive.zentri.me",
+      app: "kydrive-web",
+      channel: "stable",
+      source: "builtin",
+    },
+    true,
+  );
+  await fake.triggerBeforeRequest({
+    requestId: "req-doc-b",
+    url: "https://drive.zentri.me/",
+    tabId: 70,
+    frameId: 0,
+    type: "main_frame",
+  });
+  const recB = fake.getFilterRecord("req-doc-b");
+  assert.ok(recB);
+  recB.filter.ondata?.({ data: toBufferSource(html42) });
+  recB.filter.onstop?.();
+  await new Promise((r) => setTimeout(r, 30));
+  await controller.handleMainFrameCommit({
+    tabId: 70,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+  });
+  const helloB = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      tab: { id: 70, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(helloB.verified, true);
+  assert.equal(fake.badgeByTab.get(70), "OK");
+
+  // 3A. Firefox history restore fires onCommitted WITHOUT a fresh filter -> MUST NOT inherit Doc B's verdict!
+  await controller.handleMainFrameCommit({
+    tabId: 70,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+  });
+  assert.equal(fake.badgeByTab.get(70), "");
+  const afterHistoryRestore = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      tab: { id: 70, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(afterHistoryRestore.verified, false);
+
+  // 3B. Re-verify Doc B on Tab 70, then simulate bfcache restore of retired Doc A (pageshow.persisted without onCommitted).
+  await fake.triggerBeforeRequest({
+    requestId: "req-doc-b2",
+    url: "https://drive.zentri.me/",
+    tabId: 70,
+    frameId: 0,
+    type: "main_frame",
+  });
+  const recB2 = fake.getFilterRecord("req-doc-b2");
+  assert.ok(recB2);
+  recB2.filter.ondata?.({ data: toBufferSource(html42) });
+  recB2.filter.onstop?.();
+  await new Promise((r) => setTimeout(r, 30));
+  await controller.handleMainFrameCommit({
+    tabId: 70,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+  });
+  assert.equal(fake.badgeByTab.get(70), "OK");
+
+  // Restored Doc A sends kyverify:cs:bfcache-restore with Doc A's old documentId -> MUST fail closed & clear badge!
+  const bfcacheResp = (await controller.handleMessage(
+    { type: "kyverify:cs:bfcache-restore", documentId: helloA.documentId },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      tab: { id: 70, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly ok: boolean; readonly verified: boolean };
+  assert.equal(bfcacheResp.ok, true);
+  assert.equal(bfcacheResp.verified, false);
+  assert.equal(fake.badgeByTab.get(70), "");
+
+  const helloAfterBfcache = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      tab: { id: 70, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(helloAfterBfcache.verified, false);
+});
