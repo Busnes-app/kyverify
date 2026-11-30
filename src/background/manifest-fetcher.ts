@@ -16,6 +16,7 @@
 
 import type { EnrolledOrigin } from "../config/origins.js";
 import { RELEASE_FEED_BASE_URL } from "../config/pins.js";
+import { bytesToUtf8, concatBytes } from "../core/bytes.js";
 import {
   floorKey,
   verifyReleaseEnvelope,
@@ -25,7 +26,7 @@ import {
   type VerifyEnvelopeResult,
 } from "../core/manifest.js";
 
-const MAX_ENVELOPE_RESPONSE_BYTES = 512 * 1024; // 512 KiB
+export const MAX_ENVELOPE_RESPONSE_BYTES = 512 * 1024; // 512 KiB
 const FETCH_TIMEOUT_MS = 10_000;
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -38,6 +39,73 @@ export interface FetchManifestsResult {
   readonly failures: readonly Extract<VerifyEnvelopeResult, { readonly ok: false }>[];
   readonly sourcesAttempted: number;
   readonly sourcesReachable: number;
+}
+
+/**
+ * Stream a Response body with a hard byte limit, cancelling the stream
+ * immediately if cumulative bytes exceed maxBytes (prevents memory exhaustion
+ * from a hostile well-known server before signature verification).
+ */
+async function readBoundedResponseText(
+  resp: Response,
+  maxBytes: number,
+): Promise<{ readonly ok: true; readonly text: string } | { readonly ok: false; readonly reason: string }> {
+  const clHeader = resp.headers.get("content-length");
+  if (clHeader !== null && /^\d+$/.test(clHeader.trim())) {
+    const declared = Number.parseInt(clHeader.trim(), 10);
+    if (declared > maxBytes) {
+      if (resp.body !== null) {
+        try {
+          await resp.body.cancel();
+        } catch {
+          // Ignore cancel errors on already-closed streams.
+        }
+      }
+      return { ok: false, reason: "manifest-response-too-large" };
+    }
+  }
+
+  if (resp.body === null) {
+    const buf = new Uint8Array(await resp.arrayBuffer());
+    if (buf.byteLength > maxBytes) {
+      return { ok: false, reason: "manifest-response-too-large" };
+    }
+    try {
+      return { ok: true, text: bytesToUtf8(buf) };
+    } catch {
+      return { ok: false, reason: "manifest-invalid-utf8" };
+    }
+  }
+
+  const reader = resp.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (value !== undefined) {
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel();
+          return { ok: false, reason: "manifest-response-too-large" };
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const combined = concatBytes(...chunks);
+  try {
+    return { ok: true, text: bytesToUtf8(combined) };
+  } catch {
+    return { ok: false, reason: "manifest-invalid-utf8" };
+  }
 }
 
 async function fetchJsonStrict(
@@ -61,11 +129,11 @@ async function fetchJsonStrict(
     if (!resp.ok) {
       return { ok: false, reason: `http-${resp.status}` };
     }
-    const text = await resp.text();
-    if (text.length > MAX_ENVELOPE_RESPONSE_BYTES) {
-      return { ok: false, reason: "manifest-response-too-large" };
+    const bodyRes = await readBoundedResponseText(resp, MAX_ENVELOPE_RESPONSE_BYTES);
+    if (!bodyRes.ok) {
+      return bodyRes;
     }
-    const parsed: unknown = JSON.parse(text);
+    const parsed: unknown = JSON.parse(bodyRes.text);
     return { ok: true, data: parsed };
   } catch (err) {
     const msg = err instanceof Error ? err.message : "fetch-failed";

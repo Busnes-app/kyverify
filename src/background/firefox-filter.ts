@@ -8,7 +8,11 @@
  * - SPKI pin verification on Firefox for reports.zentri.me via getSecurityInfo.
  */
 
-import { extractHttpsOrigin, type EnrolledOrigin } from "../config/origins.js";
+import {
+  extractHttpsOrigin,
+  MAX_VERIFIED_URL_LENGTH,
+  type EnrolledOrigin,
+} from "../config/origins.js";
 import {
   buildEnforcedCsp,
   INTEGRITY_POLICY_HEADER_NAME,
@@ -115,14 +119,14 @@ export function installFirefoxVerifiers(params: {
       }
       const verified = params.getVerifiedReleases(origin);
       const csp =
-        verified.length > 0
-          ? buildEnforcedCsp(
+        details.url.length > MAX_VERIFIED_URL_LENGTH || verified.length === 0
+          ? LOCKDOWN_CSP
+          : buildEnforcedCsp(
               verified.map((v) => ({
                 normalizedCsp: v.normalizedCsp,
                 scriptHashes: v.scriptHashes,
               })),
-            )
-          : LOCKDOWN_CSP;
+            );
       return {
         responseHeaders: replaceSecurityHeaders(details.responseHeaders, csp),
       };
@@ -180,6 +184,19 @@ export function installFirefoxVerifiers(params: {
         void (async () => {
           const docId =
             boundDocId ?? details.documentId ?? params.getActiveDocumentId(details.tabId);
+          if (details.url.length > MAX_VERIFIED_URL_LENGTH) {
+            filter.write(stubForResourceType(resourceType));
+            filter.close();
+            params.onMismatch({
+              tabId: details.tabId,
+              documentId: docId,
+              origin,
+              kind: "unlisted-path",
+              path: details.url,
+              reason: "request-url-exceeds-size-cap",
+            });
+            return;
+          }
           if (overflow) {
             filter.write(stubForResourceType(resourceType));
             filter.close();

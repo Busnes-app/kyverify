@@ -10,9 +10,12 @@ import {
   extractHttpsOrigin,
   isKyAppId,
   isReleaseChannel,
+  MAX_VERIFIED_URL_LENGTH,
   normalizeHttpsOrigin,
   resolveEnrolledOrigins,
   type EnrolledOrigin,
+  type KyAppId,
+  type ReleaseChannel,
 } from "../config/origins.js";
 import {
   DEFAULT_REPORT_ENDPOINT_PINS,
@@ -135,6 +138,9 @@ export class KyVerifyController {
   private firstRunDismissed = false;
   private firefoxSpkiBroken = false;
   private initPromise: Promise<void> | null = null;
+  private initCompleted = false;
+  private dnrInstalledReady = false;
+  private enforcedReleaseSeqsByOrigin = new Map<string, string>();
   private navCounter = 0;
 
   constructor(
@@ -168,6 +174,21 @@ export class KyVerifyController {
     return run;
   }
 
+  private async syncEnforcementRules(): Promise<void> {
+    await syncDnrRules({
+      api: this.api,
+      enrolledOrigins: this.enrolledOrigins,
+      verifiedByOrigin: this.verifiedByOrigin,
+    });
+    const nextMap = new Map<string, string>();
+    for (const origin of this.enrolledOrigins.keys()) {
+      const accepted = this.verifiedByOrigin.get(origin) ?? [];
+      nextMap.set(origin, accepted.map((v) => v.manifest.sequence).join(","));
+    }
+    this.enforcedReleaseSeqsByOrigin = nextMap;
+    this.dnrInstalledReady = true;
+  }
+
   private async runInit(): Promise<void> {
     const [persisted, managed] = await Promise.all([
       loadPersistedState(this.api),
@@ -186,13 +207,63 @@ export class KyVerifyController {
 
     this.enrolledOrigins = resolveEnrolledOrigins(this.managedConfig.origins, this.userOrigins);
 
+    // Install fail-closed LOCKDOWN_CSP rules BEFORE any network manifest fetches
+    // so enrolled origins are protected immediately during startup.
+    await this.syncEnforcementRules();
+
     await this.refreshAllOrigins();
     await syncEnrolledContentScripts(this.api, this.enrolledOrigins);
-    await syncDnrRules({
-      api: this.api,
-      enrolledOrigins: this.enrolledOrigins,
-      verifiedByOrigin: this.verifiedByOrigin,
-    });
+    await this.syncEnforcementRules();
+    this.initCompleted = true;
+  }
+
+  private async propagateFloorAdvance(
+    app: KyAppId,
+    channel: ReleaseChannel,
+    newFloor: number,
+  ): Promise<boolean> {
+    const key = floorKey(app, channel);
+    const cached = this.cachedEnvelopes[key];
+    if (cached !== undefined) {
+      this.cachedEnvelopes[key] = cached.filter((env) => env.manifest.sequence >= newFloor);
+    }
+
+    let anyOriginChanged = false;
+    const originsToClear: string[] = [];
+
+    for (const enrolled of this.enrolledOrigins.values()) {
+      if (enrolled.app !== app || enrolled.channel !== channel) {
+        continue;
+      }
+      const existing = this.verifiedByOrigin.get(enrolled.origin) ?? [];
+      const kept = existing.filter((v) => v.manifest.sequence >= newFloor);
+      if (kept.length !== existing.length) {
+        anyOriginChanged = true;
+        originsToClear.push(enrolled.origin);
+        this.verifiedByOrigin.set(enrolled.origin, kept);
+        if (kept.length === 0) {
+          const maxDropped = Math.max(...existing.map((v) => v.manifest.sequence));
+          this.summaryByOrigin.set(enrolled.origin, {
+            accepted: [],
+            outdatedFloor: { sequence: maxDropped, effectiveFloor: newFloor },
+          });
+        } else {
+          this.summaryByOrigin.set(enrolled.origin, { accepted: kept });
+        }
+      }
+    }
+
+    // Invalidate any already-open verified document verdicts below the new floor.
+    const invalidatedTabs = this.verdicts.invalidateVerifiedBelowFloor(app, channel, newFloor);
+    for (const item of invalidatedTabs) {
+      await updateTabBadge(this.api, item.tabId, item.verdict);
+    }
+
+    if (originsToClear.length > 0) {
+      await clearOriginServiceWorkersAndCache(this.api, originsToClear);
+    }
+
+    return anyOriginChanged || invalidatedTabs.length > 0;
   }
 
   private async refreshAllOrigins(): Promise<void> {
@@ -208,8 +279,7 @@ export class KyVerifyController {
    * Bounded, deduplicated per-origin manifest refresh.
    * Refreshes if forced, if the cooldown elapsed, or if the origin currently has
    * no accepted verified releases. Synchronizes DNR rules whenever the accepted
-   * release set changes so newly deployed app releases take effect without
-   * restarting the browser.
+   * release set changes or a shared rollback floor advances.
    */
   async maybeRefreshOrigin(enrolled: EnrolledOrigin, force = false): Promise<boolean> {
     const existingInFlight = this.inFlightRefreshByOrigin.get(enrolled.origin);
@@ -230,11 +300,7 @@ export class KyVerifyController {
         await saveFloors(this.api, this.floors, this.highestSeen);
         await saveCachedEnvelopes(this.api, this.cachedEnvelopes);
         if (changed) {
-          await syncDnrRules({
-            api: this.api,
-            enrolledOrigins: this.enrolledOrigins,
-            verifiedByOrigin: this.verifiedByOrigin,
-          });
+          await this.syncEnforcementRules();
         }
         return changed;
       } finally {
@@ -248,13 +314,14 @@ export class KyVerifyController {
 
   private async refreshOrigin(enrolled: EnrolledOrigin): Promise<boolean> {
     const key = floorKey(enrolled.app, enrolled.channel);
+    const prevFloor = this.floors[key] ?? 0;
     const prevAccepted = this.verifiedByOrigin.get(enrolled.origin) ?? [];
     const prevSeqs = prevAccepted.map((v) => v.manifest.sequence).join(",");
 
     const result = await fetchAndVerifyReleasesForOrigin({
       enrolled,
       trustAnchors: this.trustAnchors,
-      currentFloor: this.floors[key] ?? 0,
+      currentFloor: prevFloor,
       currentHighestSeen: this.highestSeen[key] ?? 0,
       cachedEnvelopes: this.cachedEnvelopes[key] ?? [],
       feedBaseUrl: this.feedBaseUrl,
@@ -262,7 +329,8 @@ export class KyVerifyController {
     });
 
     this.lastRefreshByOrigin.set(enrolled.origin, this.nowMs());
-    this.floors[key] = Math.max(this.floors[key] ?? 0, result.updatedFloor);
+    const nextFloor = Math.max(prevFloor, result.updatedFloor);
+    this.floors[key] = nextFloor;
     this.highestSeen[key] = Math.max(this.highestSeen[key] ?? 0, result.highestSeenSequence);
     this.verifiedByOrigin.set(enrolled.origin, result.accepted);
     if (result.acceptedEnvelopes.length > 0) {
@@ -296,13 +364,27 @@ export class KyVerifyController {
 
     this.summaryByOrigin.set(enrolled.origin, summary);
 
+    // If the shared (app, channel) rollback floor rose, invalidate obsolete
+    // releases, summaries, cached envelopes, and open verdicts on ALL origins
+    // sharing that app and channel.
+    let siblingInvalidated = false;
+    if (nextFloor > prevFloor) {
+      siblingInvalidated = await this.propagateFloorAdvance(
+        enrolled.app,
+        enrolled.channel,
+        nextFloor,
+      );
+    }
+
     // Spec §3: clear service workers and HTTP cache whenever the accepted release set changes.
-    const nextSeqs = result.accepted.map((v) => v.manifest.sequence).join(",");
+    const nextSeqs = (this.verifiedByOrigin.get(enrolled.origin) ?? [])
+      .map((v) => v.manifest.sequence)
+      .join(",");
     const changed = prevSeqs !== nextSeqs;
     if (changed) {
       await clearOriginServiceWorkersAndCache(this.api, [enrolled.origin]);
     }
-    return changed;
+    return changed || siblingInvalidated;
   }
 
   private nextDocId(tabId: number, documentId?: string): string {
@@ -493,11 +575,7 @@ export class KyVerifyController {
           );
           await this.refreshAllOrigins();
           await syncEnrolledContentScripts(this.api, this.enrolledOrigins);
-          await syncDnrRules({
-            api: this.api,
-            enrolledOrigins: this.enrolledOrigins,
-            verifiedByOrigin: this.verifiedByOrigin,
-          });
+          await this.syncEnforcementRules();
         })();
       }
     });
@@ -616,7 +694,12 @@ export class KyVerifyController {
     readonly url: string;
     readonly documentId?: string;
   }): Promise<void> {
+    // Capture whether enforcement setup had already completed BEFORE this
+    // navigation committed. Documents loaded before DNR setup finishes MUST
+    // NOT be retroactively marked verified (prevents unguarded startup window).
+    const wasReadyBeforeCommit = this.initCompleted && this.dnrInstalledReady;
     await this.init();
+
     const origin = extractHttpsOrigin(details.url);
     if (origin === null) {
       this.verdicts.clearTab(details.tabId);
@@ -657,12 +740,33 @@ export class KyVerifyController {
       return;
     }
 
-    // Chrome / Edge: refresh manifests if cooldown expired (or none accepted yet)
-    // and synchronize DNR rules before evaluating the committed document.
-    await this.maybeRefreshOrigin(enrolled);
-
     const docId = this.nextDocId(details.tabId, details.documentId);
     this.verdicts.resetForNavigation({ tabId: details.tabId, documentId: docId }, origin, enrolled.app);
+
+    if (details.url.length > MAX_VERIFIED_URL_LENGTH) {
+      await this.recordMismatch({
+        tabId: details.tabId,
+        documentId: docId,
+        origin,
+        kind: "unlisted-path",
+        resources: [{ path: sanitizeResourcePath(details.url) }],
+        reason: "request-url-exceeds-size-cap",
+      });
+      return;
+    }
+
+    // If DNR enforcement was not yet installed when this document loaded, keep
+    // it unverified (unknown) so the user reloads under active DNR protection.
+    if (!wasReadyBeforeCommit) {
+      await updateTabBadge(this.api, details.tabId, null);
+      return;
+    }
+
+    const enforcedBeforeCommit = this.enforcedReleaseSeqsByOrigin.get(origin) ?? "";
+
+    // Chrome / Edge: refresh manifests if cooldown expired (or none accepted yet)
+    // and synchronize DNR rules before evaluating the committed document.
+    const refreshedChanged = await this.maybeRefreshOrigin(enrolled);
 
     const summary = this.summaryByOrigin.get(origin);
     const accepted = summary?.accepted ?? [];
@@ -691,6 +795,21 @@ export class KyVerifyController {
         resources: [{ path: sanitizeResourcePath(details.url) }],
         reason: failReason,
       });
+      return;
+    }
+
+    // If this document loaded before any of the currently accepted releases were
+    // enforced in DNR (for example under LOCKDOWN_CSP, or under an older release
+    // now invalidated by a raised floor), keep it unverified until reloaded under
+    // the newly installed DNR rules.
+    const prevEnforcedSet = new Set(
+      enforcedBeforeCommit.length > 0 ? enforcedBeforeCommit.split(",") : [],
+    );
+    const hasOverlapWithEnforced = accepted.some((a) =>
+      prevEnforcedSet.has(String(a.manifest.sequence)),
+    );
+    if (refreshedChanged && !hasOverlapWithEnforced) {
+      await updateTabBadge(this.api, details.tabId, null);
       return;
     }
 
@@ -755,11 +874,13 @@ export class KyVerifyController {
     }
 
     const accepted = this.verifiedByOrigin.get(origin) ?? [];
-    const listed = isPathListedInManifests(
-      resourceType,
-      details.url,
-      accepted.map((a) => a.manifest),
-    );
+    const listed =
+      details.url.length <= MAX_VERIFIED_URL_LENGTH &&
+      isPathListedInManifests(
+        resourceType,
+        details.url,
+        accepted.map((a) => a.manifest),
+      );
     if (!listed) {
       const docId = details.documentId ?? this.verdicts.getActiveDocumentId(details.tabId);
       if (docId === null) {
@@ -1005,17 +1126,16 @@ export class KyVerifyController {
         await saveUserOrigins(this.api, this.userOrigins);
         this.enrolledOrigins = resolveEnrolledOrigins(this.managedConfig.origins, this.userOrigins);
 
-        // Spec §3: clear service workers and HTTP cache on enrolment.
+        // Spec §3: clear service workers and HTTP cache on enrolment, install
+        // fail-closed LOCKDOWN_CSP immediately before fetching manifests, then
+        // sync verified rules.
         await clearOriginServiceWorkersAndCache(this.api, [normalized]);
+        await this.syncEnforcementRules();
         await this.refreshOrigin(entry);
         await saveFloors(this.api, this.floors, this.highestSeen);
         await saveCachedEnvelopes(this.api, this.cachedEnvelopes);
         await syncEnrolledContentScripts(this.api, this.enrolledOrigins);
-        await syncDnrRules({
-          api: this.api,
-          enrolledOrigins: this.enrolledOrigins,
-          verifiedByOrigin: this.verifiedByOrigin,
-        });
+        await this.syncEnforcementRules();
         return { ok: true, entry };
       }
 
@@ -1035,11 +1155,7 @@ export class KyVerifyController {
         this.summaryByOrigin.delete(normalized);
         this.lastRefreshByOrigin.delete(normalized);
         await syncEnrolledContentScripts(this.api, this.enrolledOrigins);
-        await syncDnrRules({
-          api: this.api,
-          enrolledOrigins: this.enrolledOrigins,
-          verifiedByOrigin: this.verifiedByOrigin,
-        });
+        await this.syncEnforcementRules();
         return { ok: true };
       }
 

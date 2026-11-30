@@ -280,3 +280,47 @@ test("fetchAndVerifyReleasesForOrigin raises floor from feed so app server canno
   assert.equal(res.accepted[0]?.manifest.sequence, 45);
   assert.ok(res.failures.some((f) => f.kind === "rollback-below-floor"));
 });
+
+test("fetchAndVerifyReleasesForOrigin cancels oversized streaming manifest responses at 512 KiB", async () => {
+  const fx = await makeTestTrustFixture();
+  let chunksPulled = 0;
+  let cancelled = false;
+
+  const fakeFetch = async (): Promise<Response> => {
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (chunksPulled >= 100) {
+          controller.close();
+          return;
+        }
+        chunksPulled += 1;
+        controller.enqueue(new Uint8Array(16 * 1024).fill(0x20));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    return new Response(stream, { status: 200 });
+  };
+
+  const res = await fetchAndVerifyReleasesForOrigin({
+    enrolled: {
+      origin: "https://drive.zentri.me",
+      app: "kydrive-web",
+      channel: "stable",
+      source: "builtin",
+    },
+    trustAnchors: fx.trustAnchors1of1,
+    currentFloor: 10,
+    currentHighestSeen: 0,
+    cachedEnvelopes: [],
+    feedBaseUrl: "https://releases.example.test/releases",
+    fetchFn: fakeFetch,
+  });
+
+  assert.equal(res.accepted.length, 0);
+  assert.equal(cancelled, true, "oversized stream must be cancelled");
+  // Two sources attempted (feed + well-known); each must stop right past 512 KiB (33 * 16 KiB),
+  // never pulling anywhere near 2 * 100 = 200 chunks.
+  assert.ok(chunksPulled <= 70, `expected early stream cancel, got ${chunksPulled} chunks pulled`);
+});

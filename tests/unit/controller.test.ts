@@ -4,9 +4,16 @@ import {
   KyVerifyController,
   MANIFEST_REFRESH_INTERVAL_MS,
 } from "../../src/background/controller.js";
-import { toBufferSource, utf8ToBytes } from "../../src/core/bytes.js";
+import { extractHttpsOrigin } from "../../src/config/origins.js";
+import { bytesToUtf8, toBufferSource, utf8ToBytes } from "../../src/core/bytes.js";
+import {
+  INTEGRITY_POLICY_HEADER_NAME,
+  INTEGRITY_POLICY_HEADER_VALUE,
+  LOCKDOWN_CSP,
+} from "../../src/core/csp.js";
 import type {
   DnrRule,
+  HttpHeader,
   StreamFilter,
   WebExtensionApi,
   WebRequestDetails,
@@ -20,12 +27,21 @@ import {
 function createFakeExtensionApi(options: {
   readonly firefox: boolean;
   readonly storageDelayMs?: number;
+  readonly managedData?: Record<string, unknown>;
+  readonly onDnrUpdate?: (rules: readonly DnrRule[]) => void;
 }) {
   const localData: Record<string, unknown> = {};
   const dnrRules: DnrRule[] = [];
+  const badgeByTab = new Map<number, string>();
   let dnrUpdates = 0;
   let beforeReqListener: ((details: WebRequestDetails) => void) | null = null;
-  const filtersByReqId = new Map<string, { readonly chunks: Uint8Array[]; closed: boolean; filter: StreamFilter }>();
+  let headersReceivedListener:
+    | ((details: WebRequestDetails) => void | { readonly responseHeaders?: HttpHeader[] })
+    | null = null;
+  const filtersByReqId = new Map<
+    string,
+    { readonly chunks: Uint8Array[]; closed: boolean; filter: StreamFilter }
+  >();
 
   const api: WebExtensionApi = {
     runtime: {
@@ -54,10 +70,21 @@ function createFakeExtensionApi(options: {
         },
         remove: async () => {},
       },
+      ...(options.managedData !== undefined
+        ? {
+            managed: {
+              get: async () => ({ ...options.managedData }),
+              set: async () => {},
+              remove: async () => {},
+            },
+          }
+        : {}),
       onChanged: { addListener: () => {} },
     },
     action: {
-      setBadgeText: async () => {},
+      setBadgeText: async ({ tabId, text }) => {
+        if (tabId !== undefined) badgeByTab.set(tabId, text);
+      },
       setBadgeBackgroundColor: async () => {},
       setTitle: async () => {},
       setIcon: async () => {},
@@ -86,6 +113,7 @@ function createFakeExtensionApi(options: {
               const kept = dnrRules.filter((r) => !removeSet.has(r.id));
               dnrRules.length = 0;
               dnrRules.push(...kept, ...(addRules ?? []));
+              options.onDnrUpdate?.([...dnrRules]);
             },
           },
         }),
@@ -95,7 +123,11 @@ function createFakeExtensionApi(options: {
           beforeReqListener = cb as (details: WebRequestDetails) => void;
         },
       },
-      onHeadersReceived: { addListener: () => {} },
+      onHeadersReceived: {
+        addListener: (cb) => {
+          headersReceivedListener = cb;
+        },
+      },
       ...(options.firefox
         ? {
             filterResponseData: (requestId: string): StreamFilter => {
@@ -134,8 +166,10 @@ function createFakeExtensionApi(options: {
   return {
     api,
     dnrRules,
+    badgeByTab,
     getDnrUpdates: () => dnrUpdates,
     triggerBeforeRequest: (details: WebRequestDetails) => beforeReqListener?.(details),
+    triggerHeadersReceived: (details: WebRequestDetails) => headersReceivedListener?.(details),
     getFilterRecord: (reqId: string) => filtersByReqId.get(reqId),
   };
 }
@@ -346,4 +380,272 @@ test("bounded manifest refresh picks up newly deployed release after TTL and syn
   )) as { readonly ok: boolean; readonly verified: boolean; readonly status?: { readonly version: string } };
   assert.equal(helloV2.verified, true);
   assert.equal(helloV2.status?.version, "2026.12.2");
+});
+
+test("startup installs LOCKDOWN_CSP before fetches and keeps intervening navigations unverified", async () => {
+  const fx = await makeTestTrustFixture();
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  const timeline: string[] = [];
+  let releaseFetch!: () => void;
+  const fetchGate = new Promise<void>((r) => {
+    releaseFetch = r;
+  });
+
+  const fake = createFakeExtensionApi({
+    firefox: false,
+    onDnrUpdate: (rules) => {
+      const driveRule = rules.find((r) => r.condition.urlFilter === "|https://drive.zentri.me/");
+      const csp = driveRule?.action.responseHeaders.find(
+        (h) => h.header === "Content-Security-Policy",
+      )?.value;
+      timeline.push(csp === LOCKDOWN_CSP ? "dnr:lockdown" : "dnr:verified");
+    },
+  });
+
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        timeline.push("fetch:start");
+        await fetchGate;
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+
+  const initPromise = controller.init();
+  await new Promise((r) => setTimeout(r, 20));
+
+  // Lockdown DNR rule MUST be installed BEFORE the first manifest network fetch!
+  assert.equal(timeline[0], "dnr:lockdown");
+
+  // Navigation committing WHILE init is still running MUST NOT be retroactively marked verified.
+  const earlyNav = controller.handleMainFrameCommit({
+    tabId: 5,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+    documentId: "doc-early",
+  });
+  releaseFetch();
+  await Promise.all([initPromise, earlyNav]);
+
+  const earlyHello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-early",
+      tab: { id: 5, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(earlyHello.verified, false);
+
+  // Subsequent protected navigation AFTER init + DNR completes verifies cleanly.
+  await controller.handleMainFrameCommit({
+    tabId: 5,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+    documentId: "doc-after",
+  });
+  const afterHello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-after",
+      tab: { id: 5, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(afterHello.verified, true);
+});
+
+test("Firefox preserves CSP enforcement and stubs tampered HTML for oversized enrolled URLs", async () => {
+  const fx = await makeTestTrustFixture();
+  const goodHtml = utf8ToBytes("<!doctype html><html><body>good</body></html>");
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 42, min_sequence: 39, htmlBytes: goodHtml }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  const oversizedUrl = `https://drive.zentri.me/?pad=${"a".repeat(6000)}`;
+  assert.equal(extractHttpsOrigin(oversizedUrl), "https://drive.zentri.me");
+
+  const fake = createFakeExtensionApi({ firefox: true });
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "firefox", majorVersion: "151" },
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  // 1. onHeadersReceived MUST still enforce LOCKDOWN_CSP + Integrity-Policy.
+  const headerResult = fake.triggerHeadersReceived({
+    requestId: "req-oversized",
+    url: oversizedUrl,
+    tabId: 9,
+    frameId: 0,
+    type: "main_frame",
+    responseHeaders: [{ name: "Content-Security-Policy", value: "default-src * 'unsafe-inline'" }],
+  });
+  assert.ok(headerResult && headerResult.responseHeaders);
+  const cspHeader = headerResult.responseHeaders.find(
+    (h) => h.name.toLowerCase() === "content-security-policy",
+  );
+  const ipHeader = headerResult.responseHeaders.find(
+    (h) => h.name.toLowerCase() === INTEGRITY_POLICY_HEADER_NAME.toLowerCase(),
+  );
+  assert.equal(cspHeader?.value, LOCKDOWN_CSP);
+  assert.equal(ipHeader?.value, INTEGRITY_POLICY_HEADER_VALUE);
+
+  // 2. filterResponseData MUST replace tampered HTML with the blocked stub.
+  fake.triggerBeforeRequest({
+    requestId: "req-oversized",
+    url: oversizedUrl,
+    tabId: 9,
+    frameId: 0,
+    type: "main_frame",
+  });
+  const rec = fake.getFilterRecord("req-oversized");
+  assert.ok(rec);
+  const hostileHtml = utf8ToBytes("<html><script>steal()</script></html>");
+  rec.filter.ondata?.({ data: toBufferSource(hostileHtml) });
+  rec.filter.onstop?.();
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(rec.closed, true);
+  const writtenText = bytesToUtf8(rec.chunks[0] ?? new Uint8Array(0));
+  assert.ok(writtenText.includes("Blocked by Zentri Verify"));
+  assert.equal(writtenText.includes("steal()"), false);
+  assert.equal(fake.badgeByTab.get(9), "!");
+});
+
+test("raising shared app/channel floor invalidates sibling origin releases, DNR rules, and open verdicts", async () => {
+  const fx = await makeTestTrustFixture();
+  const envOld = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      version: "2026.12.0",
+      sequence: 40,
+      min_sequence: 35,
+      scriptBytes: utf8ToBytes("console.log('old-40');"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const envNew = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      version: "2026.12.5",
+      sequence: 45,
+      min_sequence: 43,
+      scriptBytes: utf8ToBytes("console.log('new-45');"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let feedServesNew = false;
+  let clockMs = 1_800_000_000_000;
+
+  const fake = createFakeExtensionApi({
+    firefox: false,
+    managedData: {
+      origins: [{ origin: "https://drive.corp.example", app: "kydrive-web", channel: "stable" }],
+    },
+  });
+
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    nowMs: () => clockMs,
+    fetchFn: async (url) => {
+      if (url.includes("/releases/kydrive-web/stable.json")) {
+        return new Response(JSON.stringify(feedServesNew ? envNew : envOld), { status: 200 });
+      }
+      if (url.startsWith("https://drive.corp.example/.well-known/kyverify/")) {
+        // Enterprise origin stays on obsolete release #40.
+        return new Response(JSON.stringify(envOld), { status: 200 });
+      }
+      if (url.startsWith("https://drive.zentri.me/.well-known/kyverify/")) {
+        return new Response(JSON.stringify(feedServesNew ? envNew : envOld), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+
+  await controller.init();
+
+  // Tab 2 on sibling origin https://drive.corp.example verifies under release #40.
+  await controller.handleMainFrameCommit({
+    tabId: 2,
+    frameId: 0,
+    url: "https://drive.corp.example/",
+    documentId: "corp-doc-1",
+  });
+  const beforeHello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.corp.example",
+      url: "https://drive.corp.example/",
+      frameId: 0,
+      documentId: "corp-doc-1",
+      tab: { id: 2, url: "https://drive.corp.example/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(beforeHello.verified, true);
+
+  // Now feed advances to release #45 (min_sequence=43); ONLY https://drive.zentri.me refreshes!
+  feedServesNew = true;
+  clockMs += MANIFEST_REFRESH_INTERVAL_MS + 1000;
+  await controller.handleMainFrameCommit({
+    tabId: 1,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+    documentId: "hosted-doc-2",
+  });
+
+  // 1. Sibling origin's DNR rule MUST immediately drop obsolete #40 and revert to LOCKDOWN_CSP!
+  const corpRule = fake.dnrRules.find(
+    (r) => r.condition.urlFilter === "|https://drive.corp.example/",
+  );
+  const corpCsp = corpRule?.action.responseHeaders.find(
+    (h) => h.header === "Content-Security-Policy",
+  )?.value;
+  assert.equal(corpCsp, LOCKDOWN_CSP);
+
+  // 2. Sibling origin's already-open verified Tab 2 MUST lose verified status & badge updates to OLD!
+  const afterHello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.corp.example",
+      url: "https://drive.corp.example/",
+      frameId: 0,
+      documentId: "corp-doc-1",
+      tab: { id: 2, url: "https://drive.corp.example/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(afterHello.verified, false);
+  assert.equal(fake.badgeByTab.get(2), "OLD");
 });

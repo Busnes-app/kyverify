@@ -109,22 +109,44 @@ export function normalizeHttpsOrigin(raw: string): string | null {
 }
 
 /**
- * Extract the normalized HTTPS origin from a full URL (which may include path/query/fragment).
+ * Maximum URL length permitted for verified navigations and asset loads.
+ * Longer URLs on enrolled origins MUST NOT bypass enforcement: extractHttpsOrigin
+ * still resolves the origin so headers and blocking stubs stay enforced.
+ */
+export const MAX_VERIFIED_URL_LENGTH = 4096;
+
+/**
+ * Extract the normalized HTTPS origin from a full URL of ANY length.
+ * Parses only the scheme + authority prefix (bounded to 512 chars) so an
+ * oversized path, query, or fragment can never cause an enrolled origin to
+ * bypass verification.
  */
 export function extractHttpsOrigin(rawUrl: string): string | null {
-  if (rawUrl.length === 0 || rawUrl.length > 4096) {
+  if (!rawUrl.startsWith("https://")) {
+    return null;
+  }
+  const rest = rawUrl.slice("https://".length);
+  let authorityEnd = rest.length;
+  for (const sep of ["/", "?", "#"]) {
+    const idx = rest.indexOf(sep);
+    if (idx >= 0 && idx < authorityEnd) {
+      authorityEnd = idx;
+    }
+  }
+  if (authorityEnd === 0 || authorityEnd > 512) {
+    return null;
+  }
+  const authority = rest.slice(0, authorityEnd);
+  if (authority.includes("@") || /\s/.test(authority) || hasControlChars(authority)) {
     return null;
   }
   let parsed: URL;
   try {
-    parsed = new URL(rawUrl);
+    parsed = new URL(`https://${authority}/`);
   } catch {
     return null;
   }
-  if (parsed.protocol !== "https:") {
-    return null;
-  }
-  if (parsed.origin === "null" || parsed.hostname.length === 0) {
+  if (parsed.protocol !== "https:" || parsed.origin === "null" || parsed.hostname.length === 0) {
     return null;
   }
   return parsed.origin;

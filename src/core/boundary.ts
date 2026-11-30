@@ -103,6 +103,44 @@ export class DocumentVerdictStore {
       }
     }
   }
+
+  /**
+   * Invalidate all open verified document verdicts for an app/channel whose
+   * sequence is now below a newly observed rollback floor. Returns the affected
+   * tabs and their replacement outdated-release verdicts so badges update too.
+   */
+  invalidateVerifiedBelowFloor(
+    app: KyAppId,
+    channel: ReleaseChannel,
+    effectiveFloor: number,
+  ): Array<{ readonly tabId: number; readonly verdict: DocumentVerdictState }> {
+    const updated: Array<{ readonly tabId: number; readonly verdict: DocumentVerdictState }> = [];
+    for (const [fullKey, state] of this.byDoc.entries()) {
+      if (
+        state.kind === "verified" &&
+        state.app === app &&
+        state.channel === channel &&
+        state.sequence < effectiveFloor
+      ) {
+        const replacement: DocumentVerdictState = {
+          kind: "outdated-release",
+          origin: state.origin,
+          app: state.app,
+          channel: state.channel,
+          sequence: state.sequence,
+          effectiveFloor,
+          reason: `release sequence ${state.sequence} fell below updated rollback floor ${effectiveFloor}`,
+        };
+        this.byDoc.set(fullKey, replacement);
+        const colonIdx = fullKey.indexOf(":");
+        const tabId = Number.parseInt(fullKey.slice(0, colonIdx), 10);
+        if (Number.isSafeInteger(tabId) && this.activeDocByTab.get(tabId) === fullKey.slice(colonIdx + 1)) {
+          updated.push({ tabId, verdict: replacement });
+        }
+      }
+    }
+    return updated;
+  }
 }
 
 export interface SenderContext {
