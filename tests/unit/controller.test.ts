@@ -3849,9 +3849,26 @@ test("in-flight beta refresh completing after re-enrolling origin on stable is d
     { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
   );
 
-  // Release the stale beta refresh -> its result MUST be discarded so stable stays intact!
+  // Release the stale beta refresh -> its result MUST be discarded so stable stays intact
+  // and beta hashes MUST NOT appear in the installed DNR CSP rule!
   releaseBetaFetch();
   await staleBetaRefresh;
+
+  const raceRule = fake.dnrRules.find(
+    (r) => r.condition.urlFilter === "|https://drive.race.example/",
+  );
+  const raceCsp = raceRule?.action.responseHeaders.find(
+    (h) => h.header === "Content-Security-Policy",
+  )?.value;
+  const betaScriptHash = Object.values(envBeta.manifest.files).find((h) =>
+    envBeta.manifest.csp.includes(h),
+  );
+  const stableScriptHash = Object.values(envStable.manifest.files).find((h) =>
+    envStable.manifest.csp.includes(h),
+  );
+  assert.ok(raceCsp && betaScriptHash && stableScriptHash);
+  assert.equal(raceCsp.includes(betaScriptHash), false, "beta hash must be absent from DNR CSP");
+  assert.equal(raceCsp.includes(stableScriptHash), true, "stable hash must be present in DNR CSP");
 
   await navigateChrome(fake, controller, {
     tabId: 99,

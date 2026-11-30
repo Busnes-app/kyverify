@@ -35,7 +35,9 @@ export function buildDnrRulesForOrigins(params: {
   let nextId = DNR_RULE_BASE_ID;
 
   for (const enrolled of sortedOrigins) {
-    const verified = params.verifiedByOrigin.get(enrolled.origin) ?? [];
+    const verified = (params.verifiedByOrigin.get(enrolled.origin) ?? []).filter(
+      (v) => v.manifest.app === enrolled.app && v.manifest.channel === enrolled.channel,
+    );
     const csp =
       verified.length > 0
         ? buildEnforcedCsp(
@@ -95,8 +97,10 @@ export async function syncDnrRules(params: {
   const snapshotVerified = new Map<string, readonly VerifiedRelease[]>();
   const permittedSequencesByOrigin = new Map<string, readonly number[]>();
 
-  for (const origin of snapshotOrigins.keys()) {
-    const releases = [...(params.verifiedByOrigin.get(origin) ?? [])];
+  for (const [origin, enrolled] of snapshotOrigins.entries()) {
+    const releases = (params.verifiedByOrigin.get(origin) ?? []).filter(
+      (r) => r.manifest.app === enrolled.app && r.manifest.channel === enrolled.channel,
+    );
     snapshotVerified.set(origin, releases);
     const uniqueSeqs = [...new Set(releases.map((r) => r.manifest.sequence))].sort((a, b) => b - a);
     permittedSequencesByOrigin.set(origin, uniqueSeqs);
