@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Zentri Verify</title>
+    <link rel="stylesheet" href="common.css" />
+  </head>
+  <body class="popup-body">
+    <header class="top-bar">
+      <div class="brand">
+        <img id="brand-icon" src="../icons/shield-grey-32.png" alt="" />
+        <span>Zentri Verify</span>
+      </div>
+      <button id="open-settings" type="button">Settings</button>
+    </header>
+
+    <section id="first-run-banner" class="banner banner-warn hidden">
+      <p id="first-run-copy"></p>
+      <p class="muted">Pin Zentri Verify to your toolbar so you can always see the shield.</p>
+      <div class="row spacer">
+        <button id="dismiss-first-run" type="button">Got it</button>
+      </div>
+    </section>
+
+    <section id="verdict-banner" class="banner">
+      <h2 id="verdict-heading">Checking page...</h2>
+      <p id="verdict-copy"></p>
+      <dl id="verdict-meta" class="kv hidden"></dl>
+      <div id="mismatch-actions" class="row spacer hidden">
+        <button id="open-mismatch" class="primary" type="button">Inspect mismatch</button>
+      </div>
+    </section>
+
+    <section id="enrol-card" class="card hidden">
+      <h2>Verify a self-hosted Ky install</h2>
+      <p id="enrol-prompt" class="muted"></p>
+      <div class="row spacer">
+        <select id="enrol-app" aria-label="Ky web application">
+          <option value="kydrive-web">KyDrive web</option>
+          <option value="kypost-web">KyPost web</option>
+          <option value="kymessages-web">KyMessages web</option>
+          <option value="kynotes-web">KyNotes web</option>
+        </select>
+        <button id="enrol-button" class="primary" type="button">Enrol origin</button>
+      </div>
+      <p id="enrol-status" class="muted spacer hidden"></p>
+    </section>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

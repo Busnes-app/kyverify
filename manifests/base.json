@@ -1,0 +1,39 @@
+{
+  "manifest_version": 3,
+  "name": "Zentri Verify",
+  "short_name": "Zentri Verify",
+  "version": "0.1.0",
+  "description": "Verifies KyDrive, KyPost, KyMessages, and KyNotes web app code against signed, Sigsum-logged releases.",
+  "icons": {
+    "16": "icons/shield-grey-16.png",
+    "32": "icons/shield-grey-32.png",
+    "48": "icons/shield-grey-48.png",
+    "128": "icons/shield-grey-128.png"
+  },
+  "action": {
+    "default_title": "Zentri Verify",
+    "default_popup": "ui/popup.html",
+    "default_icon": {
+      "16": "icons/shield-grey-16.png",
+      "32": "icons/shield-grey-32.png"
+    }
+  },
+  "options_ui": {
+    "page": "ui/settings.html",
+    "open_in_tab": true
+  },
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src https:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none';"
+  },
+  "host_permissions": [
+    "https://drive.zentri.me/*",
+    "https://mail.zentri.me/*",
+    "https://messages.zentri.me/*",
+    "https://notes.zentri.me/*",
+    "https://raw.githubusercontent.com/Busnes-app/kyverify-releases/*",
+    "https://reports.zentri.me/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*"
+  ]
+}

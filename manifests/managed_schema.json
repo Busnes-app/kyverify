@@ -1,0 +1,54 @@
+{
+  "type": "object",
+  "properties": {
+    "origins": {
+      "title": "Enrolled Enterprise origins",
+      "description": "Origins of the customer's Ky install and their corresponding apps.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "origin": {
+            "type": "string",
+            "description": "Exact HTTPS origin, e.g. https://drive.example.com"
+          },
+          "app": {
+            "type": "string",
+            "enum": ["kydrive-web", "kypost-web", "kymessages-web", "kynotes-web"]
+          },
+          "channel": {
+            "type": "string",
+            "enum": ["stable", "beta"]
+          }
+        },
+        "required": ["origin", "app"]
+      }
+    },
+    "require_verified": {
+      "title": "Require verified page",
+      "description": "Refuse key operations for any tab that is not verified.",
+      "type": "boolean"
+    },
+    "require_unlock_passphrase": {
+      "title": "Require unlock passphrase",
+      "description": "Require an unlock passphrase to protect stored extension keys.",
+      "type": "boolean"
+    },
+    "steward_fingerprint": {
+      "title": "Enterprise Key Steward fingerprint",
+      "description": "Managed pin for the organisation's Enterprise Key Steward key.",
+      "type": "string"
+    },
+    "report_endpoint": {
+      "title": "Enterprise mismatch report endpoint",
+      "description": "HTTPS URL operated by the Enterprise admin to receive mismatch records.",
+      "type": "string"
+    },
+    "zentri_reports": {
+      "title": "Zentri security mismatch reports",
+      "description": "Set to \"off\" to disable the opt-in Zentri security report option. Managed policy cannot force reports to Zentri on.",
+      "type": "string",
+      "enum": ["off"]
+    }
+  }
+}

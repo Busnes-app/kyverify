@@ -1,0 +1,20 @@
+{
+  "minimum_chrome_version": "126",
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "activeTab",
+    "storage",
+    "declarativeNetRequest",
+    "webRequest",
+    "webNavigation",
+    "browsingData",
+    "notifications",
+    "scripting"
+  ],
+  "storage": {
+    "managed_schema": "managed_schema.json"
+  }
+}

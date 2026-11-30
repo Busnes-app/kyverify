@@ -1,0 +1,207 @@
+/**
+ * Reproducible build script for Zentri Verify (KyVerify).
+ *
+ * Outputs:
+ *   <outDir>/chrome/            unpacked Chrome MV3 extension
+ *   <outDir>/edge/              unpacked Edge MV3 extension
+ *   <outDir>/firefox/           unpacked desktop Firefox MV3 extension
+ *   <outDir>/kyverify-chrome-<version>.zip
+ *   <outDir>/kyverify-edge-<version>.zip
+ *   <outDir>/kyverify-firefox-<version>.xpi
+ *   <outDir>/SHA256SUMS
+ *
+ * Determinism guarantees:
+ * - Pinned esbuild configuration, no minification obfuscation beyond explicit config,
+ *   no source maps, no timestamps.
+ * - SOURCE_DATE_EPOCH from environment or latest git commit timestamp.
+ * - Sorted zip entries with fixed permissions (0644) and UTC DOS mtime.
+ */
+
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import * as esbuild from "esbuild";
+import { ICON_SIZES, ICON_TONES, renderShieldPng } from "./generate-icons.mjs";
+import { createDeterministicZip } from "./zip.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, "..");
+
+function resolveSourceDateEpoch() {
+  if (process.env.SOURCE_DATE_EPOCH && /^\d+$/.test(process.env.SOURCE_DATE_EPOCH)) {
+    return Number(process.env.SOURCE_DATE_EPOCH);
+  }
+  try {
+    const out = execFileSync("git", ["log", "-1", "--format=%ct"], {
+      cwd: ROOT,
+      encoding: "utf8",
+    }).trim();
+    if (/^\d+$/.test(out)) {
+      return Number(out);
+    }
+  } catch {
+    // Fall back to fixed epoch if git metadata is unavailable (e.g. tarball build).
+  }
+  return 1795910400; // 2026-11-29T00:00:00Z
+}
+
+function sha256Hex(buffer) {
+  return createHash("sha256").update(buffer).digest("hex");
+}
+
+function collectFilesRecursive(dir, baseDir = dir) {
+  const results = [];
+  const names = readdirSync(dir).sort();
+  for (const name of names) {
+    const full = path.join(dir, name);
+    const st = statSync(full);
+    if (st.isDirectory()) {
+      results.push(...collectFilesRecursive(full, baseDir));
+    } else if (st.isFile()) {
+      const rel = path.relative(baseDir, full).replace(/\\/g, "/");
+      results.push({ path: rel, data: readFileSync(full) });
+    }
+  }
+  return results;
+}
+
+function mergeManifest(base, target) {
+  return {
+    ...base,
+    ...target,
+  };
+}
+
+export async function buildAll(options = {}) {
+  const outRoot = path.resolve(ROOT, options.outDir ?? "dist");
+  const sourceDateEpoch = options.sourceDateEpoch ?? resolveSourceDateEpoch();
+  const pkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8"));
+  const version = pkg.version;
+
+  rmSync(outRoot, { recursive: true, force: true });
+  mkdirSync(outRoot, { recursive: true });
+
+  const baseManifest = JSON.parse(
+    readFileSync(path.join(ROOT, "manifests", "base.json"), "utf8"),
+  );
+  baseManifest.version = version;
+
+  const targets = [
+    { name: "chrome", ext: "zip", hasManagedSchema: true },
+    { name: "edge", ext: "zip", hasManagedSchema: true },
+    { name: "firefox", ext: "xpi", hasManagedSchema: false },
+  ];
+
+  // Bundle each entrypoint once deterministically.
+  const entrySpecs = [
+    { src: "src/background/main.ts", out: "background.js", format: "esm" },
+    { src: "src/content/bridge.ts", out: "content/bridge.js", format: "iife" },
+    { src: "src/ui/popup.ts", out: "ui/popup.js", format: "esm" },
+    { src: "src/ui/mismatch.ts", out: "ui/mismatch.js", format: "esm" },
+    { src: "src/ui/settings.ts", out: "ui/settings.js", format: "esm" },
+  ];
+
+  const bundledOutputs = new Map();
+  for (const spec of entrySpecs) {
+    const res = await esbuild.build({
+      entryPoints: [path.join(ROOT, spec.src)],
+      bundle: true,
+      format: spec.format,
+      platform: "browser",
+      target: ["chrome126", "firefox128"],
+      write: false,
+      sourcemap: false,
+      minify: false,
+      legalComments: "none",
+      charset: "utf8",
+      logLevel: "silent",
+    });
+    const file = res.outputFiles[0];
+    if (!file) {
+      throw new Error(`esbuild produced no output for ${spec.src}`);
+    }
+    bundledOutputs.set(spec.out, Buffer.from(file.contents));
+  }
+
+  // Generate deterministic shield PNG icons.
+  const icons = new Map();
+  for (const tone of ICON_TONES) {
+    for (const size of ICON_SIZES) {
+      icons.set(`icons/shield-${tone}-${size}.png`, renderShieldPng(tone, size));
+    }
+  }
+
+  const staticUiFiles = [
+    "ui/common.css",
+    "ui/popup.html",
+    "ui/mismatch.html",
+    "ui/settings.html",
+  ].map((rel) => ({
+    rel,
+    data: readFileSync(path.join(ROOT, "src", rel)),
+  }));
+
+  const managedSchema = readFileSync(path.join(ROOT, "manifests", "managed_schema.json"));
+  const checksumLines = [];
+
+  for (const target of targets) {
+    const targetDir = path.join(outRoot, target.name);
+    mkdirSync(path.join(targetDir, "content"), { recursive: true });
+    mkdirSync(path.join(targetDir, "ui"), { recursive: true });
+    mkdirSync(path.join(targetDir, "icons"), { recursive: true });
+
+    const overrideManifest = JSON.parse(
+      readFileSync(path.join(ROOT, "manifests", `${target.name}.json`), "utf8"),
+    );
+    const merged = mergeManifest(baseManifest, overrideManifest);
+    writeFileSync(
+      path.join(targetDir, "manifest.json"),
+      `${JSON.stringify(merged, null, 2)}\n`,
+      "utf8",
+    );
+
+    if (target.hasManagedSchema) {
+      writeFileSync(path.join(targetDir, "managed_schema.json"), managedSchema);
+    }
+
+    for (const [rel, buf] of bundledOutputs.entries()) {
+      writeFileSync(path.join(targetDir, rel), buf);
+    }
+    for (const [rel, buf] of icons.entries()) {
+      writeFileSync(path.join(targetDir, rel), buf);
+    }
+    for (const item of staticUiFiles) {
+      writeFileSync(path.join(targetDir, item.rel), item.data);
+    }
+
+    const entries = collectFilesRecursive(targetDir);
+    for (const entry of entries) {
+      checksumLines.push(`${sha256Hex(entry.data)}  ${target.name}/${entry.path}`);
+    }
+
+    const archiveName = `kyverify-${target.name}-${version}.${target.ext}`;
+    const archiveBuf = createDeterministicZip(entries, sourceDateEpoch);
+    writeFileSync(path.join(outRoot, archiveName), archiveBuf);
+    checksumLines.push(`${sha256Hex(archiveBuf)}  ${archiveName}`);
+  }
+
+  checksumLines.sort();
+  writeFileSync(path.join(outRoot, "SHA256SUMS"), `${checksumLines.join("\n")}\n`, "utf8");
+
+  return { outRoot, sourceDateEpoch, version, checksumLines };
+}
+
+if (
+  process.argv[1] &&
+  path.basename(process.argv[1]) === "build.mjs" &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
+  const outArgIdx = process.argv.indexOf("--out-dir");
+  const outDir = outArgIdx >= 0 ? process.argv[outArgIdx + 1] : undefined;
+  const result = await buildAll({ outDir });
+  console.log(
+    `Built kyverify ${result.version} (SOURCE_DATE_EPOCH=${result.sourceDateEpoch}) into ${result.outRoot}`,
+  );
+}
