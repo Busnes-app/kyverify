@@ -201,4 +201,23 @@ function wireOriginForm(): void {
 }
 
 wireOriginForm();
+document.getElementById("refresh-manifests")?.addEventListener("click", () => {
+  void (async () => {
+    const api = getExtensionApi();
+    const status = document.getElementById("refresh-status");
+    if (status) status.textContent = "Refreshing...";
+    const res = (await api.runtime.sendMessage({
+      type: "kyverify:ui:refresh-manifests",
+    })) as { readonly ok?: boolean; readonly changed?: boolean } | null;
+    if (status) {
+      status.textContent =
+        res?.ok === true
+          ? res.changed
+            ? "Updated accepted releases."
+            : "Manifests are up to date."
+          : "Refresh failed.";
+    }
+    await renderSettings();
+  })();
+});
 void renderSettings();

@@ -43,6 +43,12 @@ export interface FirefoxVerifiedDocCallbackParams {
   readonly matchedRelease: VerifiedRelease;
 }
 
+export interface FirefoxMainFrameStartParams {
+  readonly tabId: number;
+  readonly documentId: string;
+  readonly origin: string;
+}
+
 export function replaceSecurityHeaders(
   headers: readonly HttpHeader[] | undefined,
   enforcedCsp: string,
@@ -65,6 +71,7 @@ export function installFirefoxVerifiers(params: {
   readonly getEnrolledOrigin: (origin: string) => EnrolledOrigin | undefined;
   readonly getVerifiedReleases: (origin: string) => readonly VerifiedRelease[];
   readonly getActiveDocumentId: (tabId: number) => string;
+  readonly onMainFrameRequestStart: (info: FirefoxMainFrameStartParams) => void;
   readonly onMismatch: (info: FirefoxMismatchCallbackParams) => void;
   readonly onMainFrameVerified: (info: FirefoxVerifiedDocCallbackParams) => void;
   readonly reportEndpointUrl: string;
@@ -139,6 +146,21 @@ export function installFirefoxVerifiers(params: {
         return;
       }
 
+      // Coordinate main_frame request start with a deterministic per-navigation key
+      // so a previous navigation's verdict never carries over and subsequent
+      // webNavigation.onCommitted preserves the verified/mismatch result.
+      const boundDocId =
+        resourceType === "main_frame"
+          ? details.documentId ?? `ff-${details.tabId}-${details.requestId}`
+          : null;
+      if (boundDocId !== null) {
+        params.onMainFrameRequestStart({
+          tabId: details.tabId,
+          documentId: boundDocId,
+          origin,
+        });
+      }
+
       const filter = filterResponseData(details.requestId);
       const chunks: Uint8Array[] = [];
       let totalLength = 0;
@@ -156,7 +178,8 @@ export function installFirefoxVerifiers(params: {
 
       filter.onstop = () => {
         void (async () => {
-          const docId = details.documentId ?? params.getActiveDocumentId(details.tabId);
+          const docId =
+            boundDocId ?? details.documentId ?? params.getActiveDocumentId(details.tabId);
           if (overflow) {
             filter.write(stubForResourceType(resourceType));
             filter.close();
