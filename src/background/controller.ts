@@ -210,6 +210,11 @@ export class KyVerifyController {
     { readonly documentId: string; readonly sequences: Set<number> }
   >();
   private mainFrameCommitSeqByTab = new Map<number, number>();
+  private supersededChromeNavsByTab = new Map<number, Array<{ readonly url: string }>>();
+  private supersededFirefoxNavsByTab = new Map<
+    number,
+    Array<{ readonly url: string; readonly documentId: string }>
+  >();
   private navCounter = 0;
 
   constructor(
@@ -934,6 +939,8 @@ export class KyVerifyController {
       this.pendingFirefoxCommitByTab.delete(tabId);
       this.firefoxUsedSequencesByTab.delete(tabId);
       this.mainFrameCommitSeqByTab.delete(tabId);
+      this.supersededChromeNavsByTab.delete(tabId);
+      this.supersededFirefoxNavsByTab.delete(tabId);
       await updateTabBadge(this.api, tabId, null);
     }
   }
@@ -970,6 +977,8 @@ export class KyVerifyController {
       this.pendingFirefoxCommitByTab.delete(tabId);
       this.firefoxUsedSequencesByTab.delete(tabId);
       this.mainFrameCommitSeqByTab.delete(tabId);
+      this.supersededChromeNavsByTab.delete(tabId);
+      this.supersededFirefoxNavsByTab.delete(tabId);
     });
 
     // Live managed policy reload when Enterprise policy updates.
@@ -1066,6 +1075,19 @@ export class KyVerifyController {
           app: enrolled.app,
           channel: enrolled.channel,
         });
+        const prevPending = this.pendingFirefoxCommitByTab.get(info.tabId);
+        if (
+          prevPending !== undefined &&
+          !prevPending.committed &&
+          prevPending.documentId !== info.documentId
+        ) {
+          const list = this.supersededFirefoxNavsByTab.get(info.tabId) ?? [];
+          list.push({ url: prevPending.url, documentId: prevPending.documentId });
+          if (list.length > 8) {
+            list.shift();
+          }
+          this.supersededFirefoxNavsByTab.set(info.tabId, list);
+        }
         this.pendingFirefoxCommitByTab.set(info.tabId, {
           documentId: info.documentId,
           origin: info.origin,
@@ -1284,6 +1306,15 @@ export class KyVerifyController {
   }
 
   private observeChromeMainFrameStart(details: WebRequestDetails): void {
+    const prevPending = this.pendingMainFramePolicyByTab.get(details.tabId);
+    if (prevPending !== undefined && prevPending.requestId !== details.requestId) {
+      const list = this.supersededChromeNavsByTab.get(details.tabId) ?? [];
+      list.push({ url: prevPending.url });
+      if (list.length > 8) {
+        list.shift();
+      }
+      this.supersededChromeNavsByTab.set(details.tabId, list);
+    }
     const origin = extractHttpsOrigin(details.url);
     if (origin === null) {
       this.pendingMainFramePolicyByTab.delete(details.tabId);
@@ -1462,13 +1493,36 @@ export class KyVerifyController {
     if (details.frameId !== 0) {
       return;
     }
-    const pendingPolicy = this.pendingMainFramePolicyByTab.get(details.tabId);
-    if (
-      pendingPolicy !== undefined &&
-      details.url !== undefined &&
-      pendingPolicy.url === details.url
-    ) {
-      this.pendingMainFramePolicyByTab.delete(details.tabId);
+    if (details.url !== undefined) {
+      const supersededChrome = this.supersededChromeNavsByTab.get(details.tabId);
+      const supersededChromeIdx =
+        supersededChrome?.findIndex((entry) => entry.url === details.url) ?? -1;
+      if (supersededChrome !== undefined && supersededChromeIdx >= 0) {
+        supersededChrome.splice(supersededChromeIdx, 1);
+        if (supersededChrome.length === 0) {
+          this.supersededChromeNavsByTab.delete(details.tabId);
+        }
+      } else {
+        const pendingPolicy = this.pendingMainFramePolicyByTab.get(details.tabId);
+        if (pendingPolicy !== undefined && pendingPolicy.url === details.url) {
+          this.pendingMainFramePolicyByTab.delete(details.tabId);
+        }
+      }
+    }
+
+    const supersededFirefox = this.supersededFirefoxNavsByTab.get(details.tabId);
+    const supersededFirefoxIdx =
+      supersededFirefox?.findIndex((entry) =>
+        details.documentId !== undefined
+          ? entry.documentId === details.documentId
+          : details.url !== undefined && entry.url === details.url,
+      ) ?? -1;
+    if (supersededFirefox !== undefined && supersededFirefoxIdx >= 0) {
+      supersededFirefox.splice(supersededFirefoxIdx, 1);
+      if (supersededFirefox.length === 0) {
+        this.supersededFirefoxNavsByTab.delete(details.tabId);
+      }
+      return;
     }
 
     const pendingCommit = this.pendingFirefoxCommitByTab.get(details.tabId);

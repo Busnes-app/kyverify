@@ -5620,4 +5620,96 @@ test("delayed navigation error for aborted navigation A does not discard newer n
   )) as { readonly verified: boolean };
   assert.equal(ffHello.verified, true);
   assert.equal(fakeFf.badgeByTab.get(117), "OK");
+
+  // 3. Same-URL repeated navigation on Chrome: Nav A starts for "/", Nav B starts for the SAME "/",
+  // then A's delayed error for "/" arrives -> B MUST survive and verify cleanly!
+  await fakeChrome.triggerBeforeRequest({
+    requestId: "req-chrome-same-a",
+    url: "https://drive.zentri.me/",
+    tabId: 118,
+    frameId: 0,
+    type: "main_frame",
+  });
+  await fakeChrome.triggerBeforeRequest({
+    requestId: "req-chrome-same-b",
+    url: "https://drive.zentri.me/",
+    tabId: 118,
+    frameId: 0,
+    type: "main_frame",
+  });
+  await fakeChrome.triggerHeadersReceived({
+    requestId: "req-chrome-same-b",
+    url: "https://drive.zentri.me/",
+    tabId: 118,
+    frameId: 0,
+    type: "main_frame",
+  });
+  await chromeCtrl.handleMainFrameError({
+    tabId: 118,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+  });
+  await chromeCtrl.handleMainFrameCommit({
+    tabId: 118,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+    documentId: "doc-chrome-same-b",
+  });
+  const chromeSameHello = (await chromeCtrl.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-chrome-same-b",
+      tab: { id: 118, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(chromeSameHello.verified, true);
+  assert.equal(fakeChrome.badgeByTab.get(118), "OK");
+
+  // 4. Same-URL repeated navigation on Firefox: Nav A starts for "/", Nav B starts for the SAME "/",
+  // then A's delayed URL-only error for "/" arrives -> B MUST survive and verify cleanly!
+  await fakeFf.triggerBeforeRequest({
+    requestId: "req-ff-same-a",
+    url: "https://drive.zentri.me/",
+    tabId: 119,
+    frameId: 0,
+    type: "main_frame",
+  });
+  await fakeFf.triggerBeforeRequest({
+    requestId: "req-ff-same-b",
+    url: "https://drive.zentri.me/",
+    tabId: 119,
+    frameId: 0,
+    type: "main_frame",
+  });
+  await ffCtrl.handleMainFrameError({
+    tabId: 119,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+  });
+  const recSameB = fakeFf.getFilterRecord("req-ff-same-b");
+  assert.ok(recSameB);
+  recSameB.filter.ondata?.({ data: toBufferSource(goodHtml) });
+  recSameB.filter.onstop?.();
+  await waitForFilterDone(recSameB);
+  await ffCtrl.handleMainFrameCommit({
+    tabId: 119,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+  });
+  const ffSameHello = (await ffCtrl.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      tab: { id: 119, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(ffSameHello.verified, true);
+  assert.equal(fakeFf.badgeByTab.get(119), "OK");
 });
