@@ -634,11 +634,42 @@ export class KyVerifyController {
     readonly resources: readonly MismatchResource[];
     readonly reason: string;
   }): Promise<LocalMismatchRecord> {
+    const priorVerdict = this.verdicts.getVerdict({
+      tabId: params.tabId,
+      documentId: params.documentId,
+    });
+    const priorVerified =
+      priorVerdict?.kind === "verified" && priorVerdict.origin === params.origin
+        ? priorVerdict
+        : null;
+    const priorMismatchRecord =
+      priorVerdict?.kind === "mismatch" && priorVerdict.origin === params.origin
+        ? this.mismatchRecords.find((r) => r.id === priorVerdict.recordId) ?? null
+        : null;
+
     const enrolled = this.enrolledOrigins.get(params.origin);
-    const app = enrolled?.app ?? "kydrive-web";
-    const channel = enrolled?.channel ?? "stable";
-    const accepted = this.verifiedByOrigin.get(params.origin) ?? [];
+    const app = priorVerified?.app ?? priorMismatchRecord?.app ?? enrolled?.app ?? "kydrive-web";
+    const channel =
+      priorVerified?.channel ?? priorMismatchRecord?.channel ?? enrolled?.channel ?? "stable";
+    const accepted = (this.verifiedByOrigin.get(params.origin) ?? []).filter(
+      (r) => r.manifest.app === app && r.manifest.channel === channel,
+    );
     const primaryRelease = accepted[0];
+    const releaseVersion =
+      priorVerified?.version ??
+      priorMismatchRecord?.releaseVersion ??
+      primaryRelease?.manifest.version ??
+      null;
+    const sequence =
+      priorVerified?.sequence ??
+      priorMismatchRecord?.sequence ??
+      primaryRelease?.manifest.sequence ??
+      null;
+    const officialKyRelease =
+      priorVerified?.officialKyRelease ??
+      priorMismatchRecord?.officialKyRelease ??
+      primaryRelease?.officialKyRelease ??
+      false;
 
     const recordId = generateReportId();
     const fk = floorKey(app, channel);
@@ -648,8 +679,8 @@ export class KyVerifyController {
       origin: params.origin,
       app,
       channel,
-      releaseVersion: primaryRelease?.manifest.version ?? null,
-      sequence: primaryRelease?.manifest.sequence ?? null,
+      releaseVersion,
+      sequence,
       kind: params.kind,
       resources: params.resources.map((r) => {
         const clean: { path: string; expected?: string; observed?: string } = {
@@ -664,7 +695,7 @@ export class KyVerifyController {
         return clean;
       }),
       detail: params.reason,
-      officialKyRelease: primaryRelease?.officialKyRelease ?? false,
+      officialKyRelease,
       createdAt: new Date(this.nowMs()).toISOString(),
       enterpriseSent: false,
       zentriStatus: "not-offered",

@@ -4618,3 +4618,98 @@ test("remove-origin rejects built-in and managed origins without clearing verifi
   )) as { readonly verified: boolean };
   assert.equal(hello.verified, true);
 });
+
+test("mismatch on an open v1 document after refresh accepts v2 attributes release metadata to v1", async () => {
+  const fx = await makeTestTrustFixture();
+  const envV1 = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      version: "2026.12.1",
+      sequence: 41,
+      min_sequence: 35,
+      scriptBytes: utf8ToBytes("console.log('rel-41');"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const envV2 = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      version: "2026.12.2",
+      sequence: 42,
+      min_sequence: 35,
+      scriptBytes: utf8ToBytes("console.log('rel-42');"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let serveV2 = false;
+  const fake = createFakeExtensionApi({ firefox: false });
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(serveV2 ? [envV2, envV1] : envV1), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  // Open document loads and verifies under v1 (sequence 41).
+  await navigateChrome(fake, controller, {
+    tabId: 105,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+    documentId: "doc-open-v1",
+  });
+
+  // Refresh accepts v2 (sequence 42) while keeping v1 above floor 35.
+  serveV2 = true;
+  await controller.maybeRefreshOrigin(
+    {
+      origin: "https://drive.zentri.me",
+      app: "kydrive-web",
+      channel: "stable",
+      source: "builtin",
+    },
+    true,
+  );
+
+  // Trigger two mismatches on the still-open v1 document -> BOTH MUST attribute to v1 (41), not v2 (42)!
+  await controller.handleMessage(
+    { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/evil-1.js" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-open-v1",
+      tab: { id: 105, url: "https://drive.zentri.me/" },
+    },
+  );
+  await controller.handleMessage(
+    { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/evil-2.js" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-open-v1",
+      tab: { id: 105, url: "https://drive.zentri.me/" },
+    },
+  );
+
+  const settings = (await controller.handleMessage(
+    { type: "kyverify:ui:get-settings-state" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  )) as { readonly mismatchRecords: readonly LocalMismatchRecord[] };
+  assert.equal(settings.mismatchRecords.length, 2);
+  for (const rec of settings.mismatchRecords) {
+    assert.equal(rec.releaseVersion, "2026.12.1");
+    assert.equal(rec.sequence, 41);
+  }
+});
