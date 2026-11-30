@@ -433,7 +433,9 @@ test("bounded manifest refresh picks up newly deployed release after TTL and syn
   assert.ok(fetchCount > initialFetches, "manifest should refresh after cooldown");
   assert.ok(fake.getDnrUpdates() > initialDnrUpdates, "DNR rules must resync on new release");
 
-  const helloV2 = (await controller.handleMessage(
+  // doc-v2 loaded under v1's DNR policy before the refresh ran, so it MUST still
+  // report v1 (2026.12.1) rather than falsely claiming v2 (2026.12.2)!
+  const helloTrigger = (await controller.handleMessage(
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
@@ -441,6 +443,27 @@ test("bounded manifest refresh picks up newly deployed release after TTL and syn
       url: "https://drive.zentri.me/",
       frameId: 0,
       documentId: "doc-v2",
+      tab: { id: 1, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly ok: boolean; readonly verified: boolean; readonly status?: { readonly version: string } };
+  assert.equal(helloTrigger.verified, true);
+  assert.equal(helloTrigger.status?.version, "2026.12.1");
+
+  // Subsequent navigation loading under the synced DNR policy reports v2 (2026.12.2)!
+  await navigateChrome(fake, controller, {
+    tabId: 1,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+    documentId: "doc-v2-loaded",
+  });
+  const helloV2 = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-v2-loaded",
       tab: { id: 1, url: "https://drive.zentri.me/" },
     },
   )) as { readonly ok: boolean; readonly verified: boolean; readonly status?: { readonly version: string } };

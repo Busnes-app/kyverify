@@ -1319,11 +1319,17 @@ export class KyVerifyController {
       return;
     }
 
+    // Derive document path eligibility and displayed release metadata strictly
+    // from the releases permitted by this document's own loading DNR policy
+    // (never attribute a newly refreshed release that was not permitted at load).
+    const loadingPermittedSet = new Set(loadingPermittedSequences);
+    const loadingAccepted = accepted.filter((a) => loadingPermittedSet.has(a.manifest.sequence));
+
     const docPath = sanitizeResourcePath(details.url);
     const pathAllowed = isPathListedInManifests(
       "main_frame",
       docPath,
-      accepted.map((a) => a.manifest),
+      loadingAccepted.map((a) => a.manifest),
     );
     if (!pathAllowed) {
       await this.recordMismatch({
@@ -1337,7 +1343,7 @@ export class KyVerifyController {
       return;
     }
 
-    const primary = accepted[0];
+    const primary = loadingAccepted[0];
     if (primary === undefined) {
       return;
     }

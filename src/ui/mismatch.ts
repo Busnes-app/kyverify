@@ -132,7 +132,12 @@ async function initMismatchPage(): Promise<void> {
   let updateZentriStatusUi:
     | ((status: LocalMismatchRecord["zentriStatus"], pending?: boolean) => void)
     | null = null;
-  if (resp.enterprisePending === true || resp.zentriPending === true) {
+  let pollingActive = false;
+  const startPolling = (): void => {
+    if (pollingActive) {
+      return;
+    }
+    pollingActive = true;
     let attempts = 0;
     const poll = (): void => {
       attempts += 1;
@@ -144,6 +149,7 @@ async function initMismatchPage(): Promise<void> {
         .then((res) => {
           const latest = res as MismatchResponse | null;
           if (latest?.ok !== true || latest.record === null) {
+            pollingActive = false;
             return;
           }
           currentRecord = latest.record;
@@ -153,13 +159,18 @@ async function initMismatchPage(): Promise<void> {
           updateZentriStatusUi?.(currentRecord.zentriStatus, stillZentriPending);
           if ((stillEnterprisePending || stillZentriPending) && attempts < 60) {
             window.setTimeout(poll, 500);
+          } else {
+            pollingActive = false;
           }
         })
         .catch(() => {
-          // Stop polling on messaging error.
+          pollingActive = false;
         });
     };
     window.setTimeout(poll, 500);
+  };
+  if (resp.enterprisePending === true || resp.zentriPending === true) {
+    startPolling();
   }
 
   // Opt-in Zentri security report prompt (ONLY when eligible and not disabled by managed config).
@@ -196,6 +207,7 @@ async function initMismatchPage(): Promise<void> {
         if (pending) {
           resultEl.classList.remove("hidden");
           resultEl.textContent = "Sending report to Zentri...";
+          if (sendBtn) sendBtn.disabled = true;
         }
         return;
       }
@@ -273,7 +285,12 @@ async function initMismatchPage(): Promise<void> {
       if (out.record !== undefined) {
         currentRecord = out.record;
       }
-      if (out.status === undefined || out.status === "sending") {
+      if (out.status === "sending") {
+        showStatus("pending-ask", true);
+        startPolling();
+        return;
+      }
+      if (out.status === undefined) {
         showStatus("failed");
         return;
       }
