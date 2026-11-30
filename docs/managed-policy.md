@@ -47,4 +47,3 @@ Without host permission for a managed origin, Zentri Verify fails closed and sho
 
 1. **Standard store-distributed package (one-click user grant):** Push the managed `origins` policy, then instruct users to open their Ky web app (or Zentri Verify's Settings page) and click **Grant host permission** once per managed origin, then reload the tab. Zentri Verify requests permission strictly for that exact HTTPS origin and activates enforcement immediately after the grant.
 2. **Zero-prompt private Enterprise package:** If users must not see a host-permission prompt, rebuild Zentri Verify from source with the organization's exact static HTTPS origins added to `host_permissions` in `manifests/base.json`, sign/distribute it through the organization's private store or internal update URL, and deploy it with `installation_mode: "force_installed"`.
-
