@@ -159,6 +159,7 @@ export class KyVerifyController {
   private zentriDispatchState = new Map<string, "sending" | "sent" | "declined">();
   private zentriSendQueue: Promise<void> = Promise.resolve();
   private zentriPreference: ZentriReportPreference = "ask";
+  private zentriPreferenceRevision = 0;
   private zentriRateHistory: RateLimitEntry[] = [];
   private firstRunDismissed = false;
   private firefoxSpkiBroken = false;
@@ -253,6 +254,21 @@ export class KyVerifyController {
     });
     this.initPromise = run;
     return run;
+  }
+
+  private async updateZentriPreference(pref: ZentriReportPreference): Promise<void> {
+    const prevPref = this.zentriPreference;
+    const rev = ++this.zentriPreferenceRevision;
+    this.zentriPreference = pref;
+    try {
+      await saveZentriPreference(this.api, pref);
+    } catch (err: unknown) {
+      // Roll back ONLY if no newer preference update superseded this revision.
+      if (this.zentriPreferenceRevision === rev) {
+        this.zentriPreference = prevPref;
+      }
+      throw err;
+    }
   }
 
   private enqueueZentriSend<T>(fn: () => Promise<T>): Promise<T> {
@@ -448,6 +464,17 @@ export class KyVerifyController {
       fetchFn: this.fetchFn,
     });
 
+    // Discard origin-scoped results if the origin was removed or re-enrolled
+    // under a different app/channel while this fetch was awaiting the network.
+    const currentEnrolled = this.enrolledOrigins.get(enrolled.origin);
+    if (
+      currentEnrolled === undefined ||
+      currentEnrolled.app !== enrolled.app ||
+      currentEnrolled.channel !== enrolled.channel
+    ) {
+      return false;
+    }
+
     this.lastRefreshByOrigin.set(enrolled.origin, this.nowMs());
 
     // Re-read the LIVE shared floor after awaiting network fetch so a stale
@@ -613,7 +640,7 @@ export class KyVerifyController {
       reason: params.reason,
     };
     const activeDocId = this.verdicts.getActiveDocumentId(params.tabId);
-    const isStaleDoc = activeDocId !== null && activeDocId !== params.documentId;
+    const isStaleDoc = activeDocId !== params.documentId;
     if (!isStaleDoc) {
       this.verdicts.setVerdict({ tabId: params.tabId, documentId: params.documentId }, verdict);
     }
@@ -850,6 +877,7 @@ export class KyVerifyController {
               this.verifiedByOrigin.delete(origin);
               this.summaryByOrigin.delete(origin);
               this.lastRefreshByOrigin.delete(origin);
+              this.inFlightRefreshByOrigin.delete(origin);
             }
           }
           await this.syncEnforcementRules();
@@ -1751,6 +1779,7 @@ export class KyVerifyController {
         this.verifiedByOrigin.delete(normalized);
         this.summaryByOrigin.delete(normalized);
         this.lastRefreshByOrigin.delete(normalized);
+        this.inFlightRefreshByOrigin.delete(normalized);
         await this.invalidateUnmatchedEnrollmentVerdicts();
 
         // Spec §3: clear service workers and HTTP cache on enrolment, install
@@ -1781,6 +1810,7 @@ export class KyVerifyController {
         this.verifiedByOrigin.delete(normalized);
         this.summaryByOrigin.delete(normalized);
         this.lastRefreshByOrigin.delete(normalized);
+        this.inFlightRefreshByOrigin.delete(normalized);
         await this.invalidateUnmatchedEnrollmentVerdicts();
         await syncEnrolledContentScripts(this.api, this.enrolledOrigins);
         await this.syncEnforcementRules();
@@ -1795,8 +1825,7 @@ export class KyVerifyController {
         if (pref !== "ask" && pref !== "always" && pref !== "never") {
           return { ok: false, error: "invalid-preference" };
         }
-        this.zentriPreference = pref;
-        await saveZentriPreference(this.api, pref);
+        await this.updateZentriPreference(pref);
         return { ok: true };
       }
 
@@ -1867,8 +1896,7 @@ export class KyVerifyController {
             record.zentriStatus === "sent"
           ) {
             if (remember) {
-              this.zentriPreference = "never";
-              await saveZentriPreference(this.api, "never");
+              await this.updateZentriPreference("never");
             }
             const latest = this.mismatchRecords.find((r) => r.id === recordId) ?? record;
             return {
@@ -1895,8 +1923,7 @@ export class KyVerifyController {
           }
 
           if (remember) {
-            this.zentriPreference = "never";
-            await saveZentriPreference(this.api, "never");
+            await this.updateZentriPreference("never");
           }
           const currentIdx = this.mismatchRecords.findIndex((r) => r.id === recordId);
           const live = currentIdx >= 0 ? this.mismatchRecords[currentIdx] : undefined;
@@ -1926,12 +1953,9 @@ export class KyVerifyController {
         this.zentriDispatchState.set(recordId, "sending");
 
         if (remember) {
-          const prevPref = this.zentriPreference;
           try {
-            this.zentriPreference = "always";
-            await saveZentriPreference(this.api, "always");
+            await this.updateZentriPreference("always");
           } catch (err: unknown) {
-            this.zentriPreference = prevPref;
             this.zentriDispatchState.delete(recordId);
             throw err;
           }

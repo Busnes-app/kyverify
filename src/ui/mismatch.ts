@@ -303,6 +303,9 @@ async function initMismatchPage(): Promise<void> {
                 ? MISMATCH_ZENTRI_SENT_COPY
                 : "Report was already being sent to Zentri before decline.";
           }
+          if (out.status !== "sent") {
+            startPolling();
+          }
           return;
         }
         showStatus("failed");
