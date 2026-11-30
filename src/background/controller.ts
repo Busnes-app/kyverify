@@ -158,8 +158,8 @@ export class KyVerifyController {
   private zentriAutoPending = new Set<string>();
   private zentriDispatchState = new Map<string, "sending" | "sent" | "declined">();
   private zentriSendQueue: Promise<void> = Promise.resolve();
+  private zentriPrefQueue: Promise<void> = Promise.resolve();
   private zentriPreference: ZentriReportPreference = "ask";
-  private zentriPreferenceRevision = 0;
   private zentriRateHistory: RateLimitEntry[] = [];
   private firstRunDismissed = false;
   private firefoxSpkiBroken = false;
@@ -256,19 +256,20 @@ export class KyVerifyController {
     return run;
   }
 
-  private async updateZentriPreference(pref: ZentriReportPreference): Promise<void> {
-    const prevPref = this.zentriPreference;
-    const rev = ++this.zentriPreferenceRevision;
-    this.zentriPreference = pref;
-    try {
-      await saveZentriPreference(this.api, pref);
-    } catch (err: unknown) {
-      // Roll back ONLY if no newer preference update superseded this revision.
-      if (this.zentriPreferenceRevision === rev) {
-        this.zentriPreference = prevPref;
-      }
-      throw err;
-    }
+  private updateZentriPreference(pref: ZentriReportPreference): Promise<void> {
+    const prev = this.zentriPrefQueue;
+    let release!: () => void;
+    this.zentriPrefQueue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return prev
+      .then(async () => {
+        await saveZentriPreference(this.api, pref);
+        this.zentriPreference = pref;
+      })
+      .finally(() => {
+        release();
+      });
   }
 
   private enqueueZentriSend<T>(fn: () => Promise<T>): Promise<T> {

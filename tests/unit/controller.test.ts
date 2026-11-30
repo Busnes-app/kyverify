@@ -3731,21 +3731,47 @@ test("delayed failed remembered-send save preserves a subsequently saved never p
   );
   await alwaysSaveStarted;
 
-  // While that save is pending, user opts out with preference="never" (succeeds!).
-  await controller.handleMessage(
+  // While that save is pending, user opts out with preference="never" (queued behind it and succeeds!).
+  const neverPromise = controller.handleMessage(
     { type: "kyverify:ui:set-zentri-preference", preference: "never" },
     { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
   );
 
-  // Release the older failing save -> its rollback MUST NOT overwrite the newer "never" choice!
+  // Release the older failing save -> serialized queue applies the newer "never" choice cleanly!
   releaseAlwaysFail();
-  await failedSendPromise;
+  await Promise.all([failedSendPromise, neverPromise]);
 
   const afterSettings = (await controller.handleMessage(
     { type: "kyverify:ui:get-settings-state" },
     { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
   )) as { readonly zentriPreference: string };
   assert.equal(afterSettings.zentriPreference, "never");
+
+  // Overlapping double failure: starting from "never", both "always" and "ask" fail -> stays "never"!
+  let failBoth = true;
+  const origSetAfter = fake.api.storage.local.set;
+  fake.api.storage.local.set = async (items) => {
+    if (failBoth && "kyverify.zentriPreference" in items) {
+      throw new Error("QuotaExceededError: both fail");
+    }
+    return origSetAfter(items);
+  };
+  const pFail1 = fake.triggerRuntimeMessage(
+    { type: "kyverify:ui:set-zentri-preference", preference: "always" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  );
+  const pFail2 = fake.triggerRuntimeMessage(
+    { type: "kyverify:ui:set-zentri-preference", preference: "ask" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  );
+  await Promise.all([pFail1, pFail2]);
+  failBoth = false;
+
+  const afterDoubleFail = (await controller.handleMessage(
+    { type: "kyverify:ui:get-settings-state" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  )) as { readonly zentriPreference: string };
+  assert.equal(afterDoubleFail.zentriPreference, "never");
 });
 
 test("in-flight beta refresh completing after re-enrolling origin on stable is discarded", async () => {
