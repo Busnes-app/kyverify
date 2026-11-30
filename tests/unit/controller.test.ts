@@ -3916,3 +3916,96 @@ test("in-flight beta refresh completing after re-enrolling origin on stable is d
   assert.equal(hello.verified, true);
   assert.equal(hello.status?.channel, "stable");
 });
+
+test("serialized mismatch persistence preserves all records even when an earlier write is delayed", async () => {
+  const fx = await makeTestTrustFixture();
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let holdFirstWrite = true;
+  let markFirstStarted!: () => void;
+  const firstStarted = new Promise<void>((r) => {
+    markFirstStarted = r;
+  });
+  let releaseFirstWrite!: () => void;
+  const firstGate = new Promise<void>((r) => {
+    releaseFirstWrite = r;
+  });
+
+  const fake = createFakeExtensionApi({ firefox: false });
+  const origSet = fake.api.storage.local.set;
+  fake.api.storage.local.set = async (items) => {
+    if (holdFirstWrite && "kyverify.mismatchRecords" in items) {
+      holdFirstWrite = false;
+      markFirstStarted();
+      await firstGate;
+    }
+    return origSet(items);
+  };
+
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  await controller.init();
+
+  // Start mismatch A (its storage write pauses at firstGate).
+  const pA = controller.handleMessage(
+    { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/serial-a.js" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-serial-a",
+      tab: { id: 100, url: "https://drive.zentri.me/" },
+    },
+  );
+  await firstStarted;
+
+  // Concurrently record mismatch B while A's write is still delayed.
+  const pB = controller.handleMessage(
+    { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/serial-b.js" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-serial-b",
+      tab: { id: 100, url: "https://drive.zentri.me/" },
+    },
+  );
+  await new Promise((r) => setTimeout(r, 20));
+
+  releaseFirstWrite();
+  await Promise.all([pA, pB]);
+
+  // Reload state into a fresh controller instance and verify BOTH records persisted!
+  const reloaded = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  await reloaded.init();
+  const persistedState = (await reloaded.handleMessage(
+    { type: "kyverify:ui:get-settings-state" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  )) as { readonly mismatchRecords: readonly LocalMismatchRecord[] };
+  const paths = persistedState.mismatchRecords.map((r) => r.resources[0]?.path).sort();
+  assert.deepEqual(paths, ["/serial-a.js", "/serial-b.js"]);
+});

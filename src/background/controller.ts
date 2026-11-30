@@ -159,6 +159,7 @@ export class KyVerifyController {
   private zentriDispatchState = new Map<string, "sending" | "sent" | "declined">();
   private zentriSendQueue: Promise<void> = Promise.resolve();
   private zentriPrefQueue: Promise<void> = Promise.resolve();
+  private mismatchSaveQueue: Promise<void> = Promise.resolve();
   private zentriPreference: ZentriReportPreference = "ask";
   private zentriRateHistory: RateLimitEntry[] = [];
   private firstRunDismissed = false;
@@ -254,6 +255,19 @@ export class KyVerifyController {
     });
     this.initPromise = run;
     return run;
+  }
+
+  private persistMismatchRecords(): Promise<void> {
+    const prev = this.mismatchSaveQueue;
+    let release!: () => void;
+    this.mismatchSaveQueue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return prev
+      .then(() => saveMismatchRecords(this.api, [...this.mismatchRecords]))
+      .finally(() => {
+        release();
+      });
   }
 
   private updateZentriPreference(pref: ZentriReportPreference): Promise<void> {
@@ -669,7 +683,7 @@ export class KyVerifyController {
         }
       }
       this.mismatchRecords = nextRecords;
-      await saveMismatchRecords(this.api, this.mismatchRecords);
+      await this.persistMismatchRecords();
       const activeDocAfterSave = this.verdicts.getActiveDocumentId(params.tabId);
       if (!isStaleDoc && activeDocAfterSave === params.documentId) {
         await updateTabBadge(this.api, params.tabId, verdict);
@@ -691,7 +705,7 @@ export class KyVerifyController {
               ...liveAfterEnt,
               enterpriseSent: true,
             };
-            await saveMismatchRecords(this.api, this.mismatchRecords);
+            await this.persistMismatchRecords();
           }
         }
       } finally {
@@ -783,7 +797,7 @@ export class KyVerifyController {
     };
     if (currentIdx >= 0) {
       this.mismatchRecords[currentIdx] = finalRecord;
-      await saveMismatchRecords(this.api, this.mismatchRecords);
+      await this.persistMismatchRecords();
     }
     return finalRecord;
   }
@@ -1934,7 +1948,7 @@ export class KyVerifyController {
           };
           if (currentIdx >= 0) {
             this.mismatchRecords[currentIdx] = updated;
-            await saveMismatchRecords(this.api, this.mismatchRecords);
+            await this.persistMismatchRecords();
           }
           return { ok: true, status: "declined", record: updated };
         }
@@ -2023,7 +2037,7 @@ export class KyVerifyController {
         };
         if (currentIdx >= 0) {
           this.mismatchRecords[currentIdx] = updated;
-          await saveMismatchRecords(this.api, this.mismatchRecords);
+          await this.persistMismatchRecords();
         }
         return { ok: true, status: nextStatus, record: updated };
       }

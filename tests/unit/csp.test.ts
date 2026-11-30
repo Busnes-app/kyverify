@@ -108,3 +108,22 @@ test("buildEnforcedCsp returns LOCKDOWN_CSP when empty and unions verified hashe
   assert.ok(combined.includes(`'${h1}'`));
   assert.ok(combined.includes(`'${h2}'`));
 });
+
+test("validateManifestCsp accepts recognized valueless directives while rejecting empty source-list directives", async () => {
+  const h1 = await sriSha384(utf8ToBytes("console.log(1);"));
+  const files = { "/assets/app.js": h1 };
+
+  const validWithValueless = `default-src 'none'; script-src '${h1}'; object-src 'none'; base-uri 'none'; worker-src 'none'; frame-ancestors 'self'; upgrade-insecure-requests; block-all-mixed-content; sandbox`;
+  const okRes = validateManifestCsp(validWithValueless, files);
+  assert.equal(okRes.ok, true);
+  if (okRes.ok) {
+    assert.ok(okRes.normalizedCsp.includes("upgrade-insecure-requests;"));
+    assert.ok(okRes.normalizedCsp.includes("block-all-mixed-content;"));
+    assert.ok(okRes.normalizedCsp.includes("sandbox;"));
+    assert.equal(okRes.normalizedCsp.includes("upgrade-insecure-requests ;"), false);
+  }
+
+  const invalidEmptySourceList = `default-src 'none'; script-src '${h1}'; img-src; object-src 'none'; base-uri 'none'; worker-src 'none'; frame-ancestors 'self'`;
+  const badRes = validateManifestCsp(invalidEmptySourceList, files);
+  assert.equal(badRes.ok, false);
+});

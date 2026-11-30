@@ -44,6 +44,11 @@ const FORBIDDEN_IN_SCRIPT = new Set([
 const DIRECTIVE_NAME_RE = /^[a-z0-9-]+$/;
 const CSP_HASH_TOKEN_RE = /^'(sha384-[A-Za-z0-9+/]{64})'$/;
 const SCRIPT_EXT_RE = /\.(m?js)$/i;
+const ALLOWED_VALUELESS_DIRECTIVES = new Set([
+  "upgrade-insecure-requests",
+  "block-all-mixed-content",
+  "sandbox",
+]);
 
 export type CspParseResult =
   | { readonly ok: true; readonly directives: ReadonlyMap<string, readonly string[]> }
@@ -78,7 +83,7 @@ export function parseCsp(rawCsp: string): CspParseResult {
       return { ok: false, reason: `csp-duplicate-directive:${name}` };
     }
     const values = tokens.slice(1);
-    if (values.length === 0) {
+    if (values.length === 0 && !ALLOWED_VALUELESS_DIRECTIVES.has(name)) {
       return { ok: false, reason: `csp-empty-directive-value:${name}` };
     }
     directives.set(name, values);
@@ -265,7 +270,7 @@ export function validateManifestCsp(
 
   const normalizedParts: string[] = [];
   for (const [name, values] of outputDirectives.entries()) {
-    normalizedParts.push(`${name} ${values.join(" ")}`);
+    normalizedParts.push(values.length > 0 ? `${name} ${values.join(" ")}` : name);
   }
 
   return {
@@ -312,7 +317,7 @@ export function buildEnforcedCsp(
     if (name === "script-src" || name === "script-src-elem") {
       out.push(`${name} ${sortedHashTokens.length > 0 ? sortedHashTokens.join(" ") : "'none'"}`);
     } else {
-      out.push(`${name} ${values.join(" ")}`);
+      out.push(values.length > 0 ? `${name} ${values.join(" ")}` : name);
     }
   }
   return out.join("; ");
