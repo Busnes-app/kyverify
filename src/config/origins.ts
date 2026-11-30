@@ -1,0 +1,156 @@
+/**
+ * Ky web app identifiers, built-in hosted Zentri origins, and strict HTTPS
+ * origin normalization.
+ */
+
+import { hasControlChars } from "../core/bytes.js";
+
+export const KY_APPS = [
+  "kydrive-web",
+  "kypost-web",
+  "kymessages-web",
+  "kynotes-web",
+] as const;
+
+export type KyAppId = (typeof KY_APPS)[number];
+
+export const KY_APP_LABELS: Readonly<Record<KyAppId, string>> = {
+  "kydrive-web": "KyDrive web",
+  "kypost-web": "KyPost web",
+  "kymessages-web": "KyMessages web",
+  "kynotes-web": "KyNotes web",
+};
+
+export const RELEASE_CHANNELS = ["stable", "beta"] as const;
+export type ReleaseChannel = (typeof RELEASE_CHANNELS)[number];
+
+export type EnrollmentSource = "builtin" | "managed" | "user";
+
+export interface EnrolledOrigin {
+  readonly origin: string;
+  readonly app: KyAppId;
+  readonly channel: ReleaseChannel;
+  readonly source: EnrollmentSource;
+}
+
+/**
+ * Built-in origins for the hosted Zentri service (spec §1, §4).
+ * "Zentri" appears in user-facing "not verified" copy only on these origins,
+ * and steward operations are refused on all of them (spec §6).
+ */
+export const BUILTIN_HOSTED_ORIGINS: readonly EnrolledOrigin[] = [
+  {
+    origin: "https://drive.zentri.me",
+    app: "kydrive-web",
+    channel: "stable",
+    source: "builtin",
+  },
+  {
+    origin: "https://mail.zentri.me",
+    app: "kypost-web",
+    channel: "stable",
+    source: "builtin",
+  },
+  {
+    origin: "https://messages.zentri.me",
+    app: "kymessages-web",
+    channel: "stable",
+    source: "builtin",
+  },
+  {
+    origin: "https://notes.zentri.me",
+    app: "kynotes-web",
+    channel: "stable",
+    source: "builtin",
+  },
+];
+
+const BUILTIN_ORIGIN_SET = new Set<string>(BUILTIN_HOSTED_ORIGINS.map((o) => o.origin));
+
+export function isKyAppId(value: unknown): value is KyAppId {
+  return typeof value === "string" && (KY_APPS as readonly string[]).includes(value);
+}
+
+export function isReleaseChannel(value: unknown): value is ReleaseChannel {
+  return typeof value === "string" && (RELEASE_CHANNELS as readonly string[]).includes(value);
+}
+
+/**
+ * Normalize and validate an HTTPS origin (scheme + host + optional non-default port).
+ * Rejects non-HTTPS schemes, userinfo, non-root paths, query strings, fragments,
+ * control characters, and opaque origins.
+ */
+export function normalizeHttpsOrigin(raw: string): string | null {
+  if (raw.length === 0 || raw.length > 256) {
+    return null;
+  }
+  if (/\s/.test(raw) || hasControlChars(raw)) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:") {
+    return null;
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    return null;
+  }
+  if (parsed.pathname !== "/" || parsed.search !== "" || parsed.hash !== "") {
+    return null;
+  }
+  if (parsed.origin === "null" || parsed.hostname.length === 0) {
+    return null;
+  }
+  return parsed.origin;
+}
+
+/**
+ * Extract the normalized HTTPS origin from a full URL (which may include path/query/fragment).
+ */
+export function extractHttpsOrigin(rawUrl: string): string | null {
+  if (rawUrl.length === 0 || rawUrl.length > 4096) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:") {
+    return null;
+  }
+  if (parsed.origin === "null" || parsed.hostname.length === 0) {
+    return null;
+  }
+  return parsed.origin;
+}
+
+export function isBuiltinHostedOrigin(origin: string): boolean {
+  return BUILTIN_ORIGIN_SET.has(origin);
+}
+
+/**
+ * Merge built-in, managed, and user-enrolled origins with deterministic precedence:
+ * built-in hosted origins cannot be shadowed; managed origins take precedence over user entries.
+ */
+export function resolveEnrolledOrigins(
+  managed: readonly EnrolledOrigin[],
+  user: readonly EnrolledOrigin[],
+): Map<string, EnrolledOrigin> {
+  const result = new Map<string, EnrolledOrigin>();
+  for (const entry of user) {
+    result.set(entry.origin, entry);
+  }
+  for (const entry of managed) {
+    result.set(entry.origin, entry);
+  }
+  for (const entry of BUILTIN_HOSTED_ORIGINS) {
+    result.set(entry.origin, entry);
+  }
+  return result;
+}
