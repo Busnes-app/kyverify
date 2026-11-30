@@ -157,6 +157,9 @@ async function initMismatchPage(): Promise<void> {
       if (status === "sent" || status === "rate-limited" || status === "declined") {
         if (sendBtn) sendBtn.disabled = true;
         if (declineBtn) declineBtn.disabled = true;
+      } else if (status === "failed") {
+        if (sendBtn) sendBtn.disabled = false;
+        if (declineBtn) declineBtn.disabled = false;
       }
     };
 
@@ -164,19 +167,27 @@ async function initMismatchPage(): Promise<void> {
       showStatus(record.zentriStatus);
     }
 
+    interface RespondZentriResult {
+      readonly ok?: boolean;
+      readonly status?: LocalMismatchRecord["zentriStatus"] | "sending";
+      readonly error?: string;
+    }
+
     const handleAction = async (action: "send" | "decline"): Promise<void> => {
       if (sendBtn) sendBtn.disabled = true;
       if (declineBtn) declineBtn.disabled = true;
-      const out = (await api.runtime.sendMessage({
-        type: "kyverify:ui:respond-zentri-report",
-        id: record.id,
-        action,
-        remember: rememberBox?.checked === true,
-      })) as {
-        readonly ok?: boolean;
-        readonly status?: LocalMismatchRecord["zentriStatus"] | "sending";
-        readonly error?: string;
-      } | null;
+      let out: RespondZentriResult | null;
+      try {
+        out = (await api.runtime.sendMessage({
+          type: "kyverify:ui:respond-zentri-report",
+          id: record.id,
+          action,
+          remember: rememberBox?.checked === true,
+        })) as RespondZentriResult | null;
+      } catch {
+        showStatus("failed");
+        return;
+      }
       if (out?.ok !== true) {
         if (out?.error === "already-dispatched") {
           if (resultEl) {

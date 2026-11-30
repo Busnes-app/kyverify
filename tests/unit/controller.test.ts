@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   KyVerifyController,
   MANIFEST_REFRESH_INTERVAL_MS,
+  MAX_CACHED_ENVELOPES_PER_CHANNEL,
 } from "../../src/background/controller.js";
 import { extractHttpsOrigin, originToMatchPattern } from "../../src/config/origins.js";
 import { bytesToBase64, bytesToUtf8, toBufferSource, utf8ToBytes } from "../../src/core/bytes.js";
@@ -2160,4 +2161,245 @@ test("declining a report during pending enterprise delivery cancels automatic Ze
 
   releaseZentri2();
   await mismatch2;
+});
+
+test("Chrome withholds verification when rollback floor and DNR advance between response headers and commit", async () => {
+  const fx = await makeTestTrustFixture();
+  const envOld = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      version: "2026.12.0",
+      sequence: 40,
+      min_sequence: 35,
+      scriptBytes: utf8ToBytes("console.log('old-40');"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const envNew = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      version: "2026.12.5",
+      sequence: 45,
+      min_sequence: 43,
+      scriptBytes: utf8ToBytes("console.log('new-45');"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let serveNew = false;
+  const fake = createFakeExtensionApi({ firefox: false });
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(serveNew ? envNew : envOld), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  // 1. Response headers are processed under old DNR policy permitting #40.
+  await fake.triggerBeforeRequest({
+    requestId: "req-between",
+    url: "https://drive.zentri.me/",
+    tabId: 50,
+    frameId: 0,
+    type: "main_frame",
+  });
+  await fake.triggerHeadersReceived({
+    requestId: "req-between",
+    url: "https://drive.zentri.me/",
+    tabId: 50,
+    frameId: 0,
+    type: "main_frame",
+  });
+
+  // 2. BEFORE commit, a refresh advances floor to 43 (retiring #40) and updates DNR to #45!
+  serveNew = true;
+  await controller.maybeRefreshOrigin(
+    {
+      origin: "https://drive.zentri.me",
+      app: "kydrive-web",
+      channel: "stable",
+      source: "builtin",
+    },
+    true,
+  );
+
+  // 3. Commit arrives AFTER DNR updated -> MUST stay unverified because document loaded under #40!
+  await controller.handleMainFrameCommit({
+    tabId: 50,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+    documentId: "doc-between",
+  });
+  const hello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-between",
+      tab: { id: 50, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(hello.verified, false);
+});
+
+test("concurrent Zentri report sends serialize rate-limit checks and history updates", async () => {
+  const fx = await makeTestTrustFixture();
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const reportKp = await deriveX25519KeyPair(new Uint8Array(32).fill(0x99));
+
+  let zentriRequests = 0;
+  let releaseFirstSend!: () => void;
+  const firstSendGate = new Promise<void>((r) => {
+    releaseFirstSend = r;
+  });
+
+  const fake = createFakeExtensionApi({ firefox: false });
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    reportPins: {
+      endpointUrl: "https://reports.zentri.me/v1/report",
+      primaryKey: { keyId: "test-key", publicKeyBase64: bytesToBase64(reportKp.publicKey) },
+      backupKey: null,
+      spkiSha256Pins: [],
+    },
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url === "https://reports.zentri.me/v1/report") {
+        zentriRequests += 1;
+        if (zentriRequests === 1) {
+          await firstSendGate;
+        }
+        return new Response("", { status: 202 });
+      }
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  await controller.init();
+
+  // Enable preference="always" and fire two concurrent mismatches for the same origin/release.
+  await controller.handleMessage(
+    { type: "kyverify:ui:set-zentri-preference", preference: "always" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  );
+
+  const p1 = controller.handleMessage(
+    { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/dup-1.js" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-dup-1",
+      tab: { id: 1, url: "https://drive.zentri.me/" },
+    },
+  );
+  const p2 = controller.handleMessage(
+    { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/dup-2.js" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-dup-2",
+      tab: { id: 2, url: "https://drive.zentri.me/" },
+    },
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  releaseFirstSend();
+  await Promise.all([p1, p2]);
+
+  assert.equal(zentriRequests, 1, "serialized queue must send at most 1 report per origin/release");
+  const settings = (await controller.handleMessage(
+    { type: "kyverify:ui:get-settings-state" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  )) as { readonly mismatchRecords: readonly LocalMismatchRecord[] };
+  const statuses = settings.mismatchRecords.map((r) => r.zentriStatus).sort();
+  assert.deepEqual(statuses, ["rate-limited", "sent"]);
+});
+
+test("cached envelopes per channel are strictly bounded when releases advance without raising min_sequence", async () => {
+  const fx = await makeTestTrustFixture();
+  const baseSeq = 40;
+  const totalReleases = MAX_CACHED_ENVELOPES_PER_CHANNEL + 4;
+  const envelopes: Array<Awaited<ReturnType<typeof signTestReleaseEnvelope>>> = [];
+  for (let i = 0; i < totalReleases; i += 1) {
+    const seq = baseSeq + i;
+    envelopes.push(
+      await signTestReleaseEnvelope({
+        manifest: await makeTestManifest({
+          version: `2026.12.${seq}`,
+          sequence: seq,
+          min_sequence: baseSeq,
+          scriptBytes: utf8ToBytes(`console.log(${seq});`),
+        }),
+        signers: [fx.releaseKey1],
+        logKey: fx.logKey,
+        witnesses: [fx.witness1, fx.witness2],
+      }),
+    );
+  }
+
+  let currentIdx = 0;
+  let storedSeqs: number[] = [];
+  const fake = createFakeExtensionApi({ firefox: false });
+  const origSet = fake.api.storage.local.set;
+  fake.api.storage.local.set = async (items) => {
+    await origSet(items);
+    const cache = items["kyverify.cachedEnvelopes"] as
+      | Record<string, readonly { readonly manifest: { readonly sequence: number } }[]>
+      | undefined;
+    if (cache?.["kydrive-web:stable"] !== undefined) {
+      storedSeqs = cache["kydrive-web:stable"].map((e) => e.manifest.sequence);
+    }
+  };
+
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(envelopes[currentIdx]), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  await controller.init();
+
+  for (currentIdx = 1; currentIdx < envelopes.length; currentIdx += 1) {
+    await controller.maybeRefreshOrigin(
+      {
+        origin: "https://drive.zentri.me",
+        app: "kydrive-web",
+        channel: "stable",
+        source: "builtin",
+      },
+      true,
+    );
+  }
+
+  const newestSeq = baseSeq + totalReleases - 1;
+  assert.equal(storedSeqs.length, MAX_CACHED_ENVELOPES_PER_CHANNEL);
+  assert.equal(storedSeqs[0], newestSeq);
+  assert.equal(
+    storedSeqs[storedSeqs.length - 1],
+    newestSeq - MAX_CACHED_ENVELOPES_PER_CHANNEL + 1,
+  );
 });

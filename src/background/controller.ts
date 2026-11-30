@@ -94,6 +94,7 @@ const VERB_RATE_LIMIT_WINDOW_MS = 60_000;
 
 /** Minimum interval between automatic per-origin manifest refreshes on navigation. */
 export const MANIFEST_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+export const MAX_CACHED_ENVELOPES_PER_CHANNEL = 8;
 
 interface OriginVerificationSummary {
   readonly accepted: readonly VerifiedRelease[];
@@ -151,6 +152,7 @@ export class KyVerifyController {
   private inFlightRefreshByOrigin = new Map<string, Promise<boolean>>();
   private mismatchRecords: LocalMismatchRecord[] = [];
   private zentriDispatchState = new Map<string, "sending" | "sent" | "declined">();
+  private zentriSendQueue: Promise<void> = Promise.resolve();
   private zentriPreference: ZentriReportPreference = "ask";
   private zentriRateHistory: RateLimitEntry[] = [];
   private firstRunDismissed = false;
@@ -232,6 +234,17 @@ export class KyVerifyController {
     });
     this.initPromise = run;
     return run;
+  }
+
+  private enqueueZentriSend<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = this.zentriSendQueue;
+    let release!: () => void;
+    this.zentriSendQueue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return prev.then(fn).finally(() => {
+      release();
+    });
   }
 
   /**
@@ -436,9 +449,9 @@ export class KyVerifyController {
         mergedEnvelopes.set(env.manifest.sequence, env);
       }
     }
-    this.cachedEnvelopes[key] = [...mergedEnvelopes.values()].sort(
-      (a, b) => b.manifest.sequence - a.manifest.sequence,
-    );
+    this.cachedEnvelopes[key] = [...mergedEnvelopes.values()]
+      .sort((a, b) => b.manifest.sequence - a.manifest.sequence)
+      .slice(0, MAX_CACHED_ENVELOPES_PER_CHANNEL);
 
     const rollbackFailure = result.failures.find((f) => f.kind === "rollback-below-floor");
     const firstFailure = result.failures[0];
@@ -599,53 +612,60 @@ export class KyVerifyController {
 
     // 2. Opt-in Zentri automatic send ONLY if eligible, preference is "always",
     //    AND the live record was not declined or already dispatched while
-    //    Enterprise delivery was in flight.
+    //    Enterprise delivery (or an earlier queued send) was in flight.
+    //    Serialized through zentriSendQueue so concurrent sends never race on
+    //    zentriRateHistory or bypass per-origin-release / daily rate limits.
     let autoZentriStatus: LocalMismatchRecord["zentriStatus"] | null = null;
-    const liveBeforeAuto = this.mismatchRecords.find((r) => r.id === recordId);
-    const dispatchState = this.zentriDispatchState.get(recordId);
-    if (
-      eligibility.eligible &&
-      this.zentriPreference === "always" &&
-      liveBeforeAuto !== undefined &&
-      liveBeforeAuto.zentriStatus === "pending-ask" &&
-      dispatchState === undefined
-    ) {
-      this.zentriDispatchState.set(recordId, "sending");
-      try {
-        const outcome = await sendOptInZentriReport({
-          record: initialRecord,
-          managedConfig: this.managedConfig,
-          highestSeenSequence: highestSeq,
-          rateHistory: this.zentriRateHistory,
-          pins: this.reportPins,
-          kyverifyVersion: this.api.runtime.getManifest().version,
-          browserName: this.browserInfo.name,
-          browserVersion: this.browserInfo.majorVersion,
-          nowMs: this.nowMs(),
-          spkiPinBroken: this.firefoxSpkiBroken,
-          fetchFn: this.fetchFn,
-        });
-        if (outcome.status === "sent") {
-          this.zentriDispatchState.set(recordId, "sent");
-          this.zentriRateHistory = [...outcome.updatedHistory];
-          await saveZentriRateHistory(this.api, this.zentriRateHistory);
-          autoZentriStatus = "sent";
-        } else if (outcome.status === "rate-limited") {
-          this.zentriDispatchState.delete(recordId);
-          this.zentriRateHistory = [...outcome.updatedHistory];
-          await saveZentriRateHistory(this.api, this.zentriRateHistory);
-          autoZentriStatus = "rate-limited";
-        } else if (outcome.status === "failed") {
-          this.zentriDispatchState.delete(recordId);
-          autoZentriStatus = "failed";
-        } else {
-          this.zentriDispatchState.delete(recordId);
-          autoZentriStatus = "not-offered";
+    if (eligibility.eligible && this.zentriPreference === "always") {
+      autoZentriStatus = await this.enqueueZentriSend(async () => {
+        const liveBeforeAuto = this.mismatchRecords.find((r) => r.id === recordId);
+        const dispatchState = this.zentriDispatchState.get(recordId);
+        if (
+          this.zentriPreference !== "always" ||
+          liveBeforeAuto === undefined ||
+          liveBeforeAuto.zentriStatus !== "pending-ask" ||
+          dispatchState !== undefined
+        ) {
+          return null;
         }
-      } catch {
-        this.zentriDispatchState.delete(recordId);
-        autoZentriStatus = "failed";
-      }
+        this.zentriDispatchState.set(recordId, "sending");
+        try {
+          const outcome = await sendOptInZentriReport({
+            record: initialRecord,
+            managedConfig: this.managedConfig,
+            highestSeenSequence: highestSeq,
+            rateHistory: this.zentriRateHistory,
+            pins: this.reportPins,
+            kyverifyVersion: this.api.runtime.getManifest().version,
+            browserName: this.browserInfo.name,
+            browserVersion: this.browserInfo.majorVersion,
+            nowMs: this.nowMs(),
+            spkiPinBroken: this.firefoxSpkiBroken,
+            fetchFn: this.fetchFn,
+          });
+          if (outcome.status === "sent") {
+            this.zentriDispatchState.set(recordId, "sent");
+            this.zentriRateHistory = [...outcome.updatedHistory];
+            await saveZentriRateHistory(this.api, this.zentriRateHistory);
+            return "sent" as const;
+          }
+          if (outcome.status === "rate-limited") {
+            this.zentriDispatchState.delete(recordId);
+            this.zentriRateHistory = [...outcome.updatedHistory];
+            await saveZentriRateHistory(this.api, this.zentriRateHistory);
+            return "rate-limited" as const;
+          }
+          if (outcome.status === "failed") {
+            this.zentriDispatchState.delete(recordId);
+            return "failed" as const;
+          }
+          this.zentriDispatchState.delete(recordId);
+          return "not-offered" as const;
+        } catch {
+          this.zentriDispatchState.delete(recordId);
+          return "failed" as const;
+        }
+      });
     }
 
     // Merge delivery outcomes into the LIVE record so any user send/decline
@@ -1614,43 +1634,46 @@ export class KyVerifyController {
           await saveZentriPreference(this.api, "always");
         }
 
-        let nextStatus: LocalMismatchRecord["zentriStatus"] = "failed";
-        try {
-          const fk = floorKey(record.app, record.channel);
-          const outcome = await sendOptInZentriReport({
-            record,
-            managedConfig: this.managedConfig,
-            highestSeenSequence: this.highestSeen[fk] ?? null,
-            rateHistory: this.zentriRateHistory,
-            pins: this.reportPins,
-            kyverifyVersion: this.api.runtime.getManifest().version,
-            browserName: this.browserInfo.name,
-            browserVersion: this.browserInfo.majorVersion,
-            nowMs: this.nowMs(),
-            spkiPinBroken: this.firefoxSpkiBroken,
-            fetchFn: this.fetchFn,
-          });
+        const nextStatus = await this.enqueueZentriSend(async () => {
+          try {
+            const fk = floorKey(record.app, record.channel);
+            const outcome = await sendOptInZentriReport({
+              record,
+              managedConfig: this.managedConfig,
+              highestSeenSequence: this.highestSeen[fk] ?? null,
+              rateHistory: this.zentriRateHistory,
+              pins: this.reportPins,
+              kyverifyVersion: this.api.runtime.getManifest().version,
+              browserName: this.browserInfo.name,
+              browserVersion: this.browserInfo.majorVersion,
+              nowMs: this.nowMs(),
+              spkiPinBroken: this.firefoxSpkiBroken,
+              fetchFn: this.fetchFn,
+            });
 
-          if (outcome.status === "sent") {
-            this.zentriDispatchState.set(recordId, "sent");
-            this.zentriRateHistory = [...outcome.updatedHistory];
-            await saveZentriRateHistory(this.api, this.zentriRateHistory);
-            nextStatus = "sent";
-          } else if (outcome.status === "rate-limited") {
+            if (outcome.status === "sent") {
+              this.zentriDispatchState.set(recordId, "sent");
+              this.zentriRateHistory = [...outcome.updatedHistory];
+              await saveZentriRateHistory(this.api, this.zentriRateHistory);
+              return "sent" as const;
+            }
+            if (outcome.status === "rate-limited") {
+              this.zentriDispatchState.delete(recordId);
+              this.zentriRateHistory = [...outcome.updatedHistory];
+              await saveZentriRateHistory(this.api, this.zentriRateHistory);
+              return "rate-limited" as const;
+            }
+            if (outcome.status === "blocked") {
+              this.zentriDispatchState.delete(recordId);
+              return "not-offered" as const;
+            }
             this.zentriDispatchState.delete(recordId);
-            this.zentriRateHistory = [...outcome.updatedHistory];
-            await saveZentriRateHistory(this.api, this.zentriRateHistory);
-            nextStatus = "rate-limited";
-          } else if (outcome.status === "blocked") {
+            return "failed" as const;
+          } catch {
             this.zentriDispatchState.delete(recordId);
-            nextStatus = "not-offered";
-          } else {
-            this.zentriDispatchState.delete(recordId);
+            return "failed" as const;
           }
-        } catch {
-          this.zentriDispatchState.delete(recordId);
-          nextStatus = "failed";
-        }
+        });
 
         // Re-locate by recordId and merge into the LIVE record so concurrent
         // updates to the same record (e.g. enterpriseSent flipping to true) and
