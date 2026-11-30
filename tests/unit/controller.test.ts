@@ -4214,3 +4214,97 @@ test("channel change with equal-numbered beta and stable releases keeps in-fligh
   assert.equal(helloReload.status?.channel, "stable");
   assert.equal(fake.badgeByTab.get(102), "OK");
 });
+
+test("storage write failure during refresh still syncs DNR rules on a subsequent identical refresh", async () => {
+  const fx = await makeTestTrustFixture();
+  const env42 = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({
+      sequence: 42,
+      min_sequence: 39,
+      scriptBytes: utf8ToBytes("console.log('storage-retry-42');"),
+    }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let serveRelease = false;
+  let failFloorsSaveOnce = false;
+  const fake = createFakeExtensionApi({ firefox: false });
+  const origSet = fake.api.storage.local.set;
+  fake.api.storage.local.set = async (items) => {
+    if (failFloorsSaveOnce && "kyverify.floors" in items) {
+      failFloorsSaveOnce = false;
+      throw new Error("transient-storage-quota-error");
+    }
+    return origSet(items);
+  };
+
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (serveRelease && url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env42), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  const enrolled = {
+    origin: "https://drive.zentri.me",
+    app: "kydrive-web" as const,
+    channel: "stable" as const,
+    source: "builtin" as const,
+  };
+
+  // First refresh fetches env42, updates in-memory accepted releases, then fails in saveFloors!
+  serveRelease = true;
+  failFloorsSaveOnce = true;
+  await assert.rejects(
+    () => controller.maybeRefreshOrigin(enrolled, true),
+    /transient-storage-quota-error/,
+  );
+
+  // DNR rule is still LOCKDOWN_CSP because syncEnforcementRules was skipped when saveFloors threw.
+  const lockdownRule = fake.dnrRules.find(
+    (r) => r.condition.urlFilter === "|https://drive.zentri.me/",
+  );
+  assert.equal(
+    lockdownRule?.action.responseHeaders.find((h) => h.header === "Content-Security-Policy")?.value,
+    LOCKDOWN_CSP,
+  );
+
+  // Second forced refresh returns the SAME env42 (changed === false), with storage healthy ->
+  // MUST STILL synchronize DNR rules so navigation verifies cleanly!
+  await controller.maybeRefreshOrigin(enrolled, true);
+
+  const syncedRule = fake.dnrRules.find(
+    (r) => r.condition.urlFilter === "|https://drive.zentri.me/",
+  );
+  const syncedCsp = syncedRule?.action.responseHeaders.find(
+    (h) => h.header === "Content-Security-Policy",
+  )?.value;
+  assert.ok(syncedCsp && syncedCsp !== LOCKDOWN_CSP, "DNR rule must be updated from LOCKDOWN_CSP");
+
+  await navigateChrome(fake, controller, {
+    tabId: 103,
+    frameId: 0,
+    url: "https://drive.zentri.me/",
+    documentId: "doc-storage-retry-ok",
+  });
+  const hello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: "https://drive.zentri.me",
+      url: "https://drive.zentri.me/",
+      frameId: 0,
+      documentId: "doc-storage-retry-ok",
+      tab: { id: 103, url: "https://drive.zentri.me/" },
+    },
+  )) as { readonly verified: boolean };
+  assert.equal(hello.verified, true);
+});

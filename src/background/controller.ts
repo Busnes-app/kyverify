@@ -326,6 +326,7 @@ export class KyVerifyController {
     const run = (async () => {
       while (this.dnrSyncDirty) {
         this.dnrSyncDirty = false;
+        this.dnrSyncNeedsRetry = false;
         this.dnrSyncInFlight = true;
         // Any in-flight navigation whose response headers have not yet been
         // observed while DNR rules are mutating has an uncertain loading policy.
@@ -353,7 +354,6 @@ export class KyVerifyController {
           }
           this.installedDnrByOrigin = nextInstalled;
           this.dnrInstalledReady = true;
-          this.dnrSyncNeedsRetry = false;
         } catch (err: unknown) {
           this.dnrSyncNeedsRetry = true;
           throw err;
@@ -589,6 +589,11 @@ export class KyVerifyController {
       .map((v) => v.manifest.sequence)
       .join(",");
     const changed = prevSeqs !== nextSeqs;
+    if (changed || siblingInvalidated) {
+      // Mark enforcement synchronization pending before any cache or storage
+      // writes so a rejected write cannot lose a required DNR rule update.
+      this.dnrSyncNeedsRetry = true;
+    }
     if (changed) {
       await clearOriginServiceWorkersAndCache(this.api, [enrolled.origin]);
     }
