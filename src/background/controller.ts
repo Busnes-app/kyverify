@@ -207,6 +207,7 @@ export class KyVerifyController {
     number,
     { readonly documentId: string; readonly sequences: Set<number> }
   >();
+  private mainFrameCommitSeqByTab = new Map<number, number>();
   private navCounter = 0;
 
   constructor(
@@ -930,6 +931,7 @@ export class KyVerifyController {
       this.inFlightFirefoxMainFrameByTab.delete(tabId);
       this.pendingFirefoxCommitByTab.delete(tabId);
       this.firefoxUsedSequencesByTab.delete(tabId);
+      this.mainFrameCommitSeqByTab.delete(tabId);
       await updateTabBadge(this.api, tabId, null);
     }
   }
@@ -965,6 +967,7 @@ export class KyVerifyController {
       this.inFlightFirefoxMainFrameByTab.delete(tabId);
       this.pendingFirefoxCommitByTab.delete(tabId);
       this.firefoxUsedSequencesByTab.delete(tabId);
+      this.mainFrameCommitSeqByTab.delete(tabId);
     });
 
     // Live managed policy reload when Enterprise policy updates.
@@ -1474,7 +1477,22 @@ export class KyVerifyController {
     const observedPolicy = this.pendingMainFramePolicyByTab.get(details.tabId);
     this.pendingMainFramePolicyByTab.delete(details.tabId);
     const wasReadyBeforeCommit = this.initCompleted && this.dnrInstalledReady;
+    const commitSeq = (this.mainFrameCommitSeqByTab.get(details.tabId) ?? 0) + 1;
+    this.mainFrameCommitSeqByTab.set(details.tabId, commitSeq);
+
+    // On Chrome/Edge (including after a service-worker restart where the browser
+    // still shows a prior green badge), clear the tab verdict and toolbar badge
+    // BEFORE awaiting init() so a newly committed document can never inherit a
+    // trusted indicator while initialization is pending or if init() fails.
+    if (!this.isFirefox) {
+      this.verdicts.clearTab(details.tabId);
+      await updateTabBadge(this.api, details.tabId, null);
+    }
+
     await this.init();
+    if (this.mainFrameCommitSeqByTab.get(details.tabId) !== commitSeq) {
+      return;
+    }
 
     const origin = extractHttpsOrigin(details.url);
     if (origin === null) {

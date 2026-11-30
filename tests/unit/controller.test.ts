@@ -5359,3 +5359,63 @@ test("Chrome clears previous green badge immediately on navigation commit before
   await unlistedNav;
   assert.equal(fake.badgeByTab.get(113), "!");
 });
+
+test("Chrome clears a retained OK badge on navigation commit before fresh-worker initialization settles", async () => {
+  const fx = await makeTestTrustFixture();
+  const env = await signTestReleaseEnvelope({
+    manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  let markInitFetchStarted!: () => void;
+  const initFetchStarted = new Promise<void>((r) => {
+    markInitFetchStarted = r;
+  });
+  let releaseInitFetch!: () => void;
+  const initFetchGate = new Promise<void>((r) => {
+    releaseInitFetch = r;
+  });
+  let pausedOnce = false;
+
+  const fake = createFakeExtensionApi({ firefox: false });
+  // Simulate a retained green "OK" badge left on the tab from before a service-worker restart.
+  fake.badgeByTab.set(114, "OK");
+
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url.includes("kydrive-web")) {
+        if (!pausedOnce) {
+          pausedOnce = true;
+          markInitFetchStarted();
+          await initFetchGate;
+        }
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+
+  // Start navigation commit on a fresh uninitialized controller -> badge MUST clear BEFORE init() finishes!
+  const commitPromise = controller.handleMainFrameCommit({
+    tabId: 114,
+    frameId: 0,
+    url: "https://drive.zentri.me/unlisted-after-restart.html",
+    documentId: "doc-restart-commit",
+  });
+  await initFetchStarted;
+
+  assert.equal(
+    fake.badgeByTab.get(114),
+    "",
+    "retained OK badge must be cleared before awaiting init()",
+  );
+
+  releaseInitFetch();
+  await commitPromise;
+  assert.equal(fake.badgeByTab.get(114), "");
+});
