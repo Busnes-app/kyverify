@@ -167,6 +167,7 @@ export class KyVerifyController {
   private summaryByOrigin = new Map<string, OriginVerificationSummary>();
   private lastRefreshByOrigin = new Map<string, number>();
   private inFlightRefreshByOrigin = new Map<string, Promise<boolean>>();
+  private inFlightActivationByOrigin = new Map<string, Promise<boolean>>();
   private mismatchRecords: LocalMismatchRecord[] = [];
   private enterpriseDeliveryInFlight = new Set<string>();
   private zentriAutoPending = new Set<string>();
@@ -630,8 +631,29 @@ export class KyVerifyController {
    * release set changes or a shared rollback floor advances.
    */
   async maybeRefreshOrigin(enrolled: EnrolledOrigin, force = false): Promise<boolean> {
-    if (!this.grantedEnrolledOrigins.has(enrolled.origin)) {
-      return false;
+    if (
+      !this.grantedEnrolledOrigins.has(enrolled.origin) ||
+      this.inFlightActivationByOrigin.has(enrolled.origin)
+    ) {
+      const currentEnrolled = this.enrolledOrigins.get(enrolled.origin);
+      if (
+        currentEnrolled === undefined ||
+        currentEnrolled.app !== enrolled.app ||
+        currentEnrolled.channel !== enrolled.channel
+      ) {
+        return false;
+      }
+      if (!this.grantedEnrolledOrigins.has(enrolled.origin)) {
+        const permStatus = await this.checkHostPermissionStatus(enrolled.origin);
+        if (permStatus !== "granted") {
+          if (permStatus === "denied" && currentEnrolled.source === "user") {
+            await this.handlePermissionsRemoved();
+          }
+          return false;
+        }
+      }
+      const activated = await this.reconcileGrantedOrigins([enrolled.origin]);
+      return activated.has(enrolled.origin);
     }
     const existingInFlight = this.inFlightRefreshByOrigin.get(enrolled.origin);
     if (existingInFlight !== undefined) {
@@ -1130,6 +1152,7 @@ export class KyVerifyController {
   async handlePermissionsRemoved(): Promise<void> {
     await this.init();
     const ungrantedOrigins = new Set<string>();
+    const recoveredOrigins: string[] = [];
     let userOriginsChanged = false;
 
     await this.withUserOriginsLock(async () => {
@@ -1158,6 +1181,11 @@ export class KyVerifyController {
           if (wasGranted || tracked || (status === "denied" && wasUser)) {
             ungrantedOrigins.add(origin);
           }
+        } else if (
+          this.enrolledOrigins.has(origin) &&
+          !this.grantedEnrolledOrigins.has(origin)
+        ) {
+          recoveredOrigins.push(origin);
         }
       }
 
@@ -1205,20 +1233,187 @@ export class KyVerifyController {
       this.grantedEnrolledOrigins = nextGranted;
     });
 
-    if (ungrantedOrigins.size === 0 && !userOriginsChanged) {
-      return;
+    if (ungrantedOrigins.size > 0 || userOriginsChanged) {
+      const updatedTabs = this.verdicts.markPermissionMissingForOrigins(
+        ungrantedOrigins,
+        "host-permission-revoked",
+      );
+      for (const item of updatedTabs) {
+        await updateTabBadge(this.api, item.tabId, item.verdict);
+      }
+
+      await this.syncContentScripts();
+      await this.syncEnforcementRules();
     }
 
-    const updatedTabs = this.verdicts.markPermissionMissingForOrigins(
-      ungrantedOrigins,
-      "host-permission-revoked",
-    );
-    for (const item of updatedTabs) {
-      await updateTabBadge(this.api, item.tabId, item.verdict);
+    if (recoveredOrigins.length > 0) {
+      try {
+        await this.reconcileGrantedOrigins(recoveredOrigins);
+      } catch {
+        // Leave unactivated origins fail-closed for the next permission check.
+      }
+    }
+  }
+
+  /**
+   * Reconcile enrolled origins whose live host-permission check is confirmed
+   * "granted" into `grantedEnrolledOrigins` and run the full activation flow
+   * (reset permission-missing tab state, clear SW/cache, install fail-closed
+   * LOCKDOWN_CSP, refresh manifests, register content scripts, install verified
+   * DNR rules). Deduplicates concurrent activations per origin and never enables
+   * an origin while its permission check is denied or throwing.
+   */
+  private async reconcileGrantedOrigins(
+    candidateOrigins?: Iterable<string>,
+  ): Promise<Set<string>> {
+    const requested =
+      candidateOrigins !== undefined
+        ? [...new Set(candidateOrigins)]
+        : [...this.enrolledOrigins.keys()];
+    if (requested.length === 0) {
+      return new Set<string>();
     }
 
-    await this.syncContentScripts();
-    await this.syncEnforcementRules();
+    const activated = new Set<string>();
+    const toWait: Array<{ readonly origin: string; readonly promise: Promise<boolean> }> = [];
+    const toCheck: string[] = [];
+
+    for (const origin of requested) {
+      const existing = this.inFlightActivationByOrigin.get(origin);
+      if (existing !== undefined) {
+        toWait.push({ origin, promise: existing });
+      } else if (
+        this.enrolledOrigins.has(origin) &&
+        !this.grantedEnrolledOrigins.has(origin)
+      ) {
+        toCheck.push(origin);
+      }
+    }
+
+    const newlyGranted: Array<{
+      readonly enrolled: EnrolledOrigin;
+      readonly promise: Promise<boolean>;
+    }> = [];
+    let releaseActivation!: () => void;
+    const activationDone = new Promise<void>((resolve) => {
+      releaseActivation = resolve;
+    });
+    let activationSucceeded = false;
+
+    if (toCheck.length > 0) {
+      await this.withUserOriginsLock(async () => {
+        for (const origin of toCheck) {
+          const existing = this.inFlightActivationByOrigin.get(origin);
+          if (existing !== undefined) {
+            toWait.push({ origin, promise: existing });
+            continue;
+          }
+          const enrolled = this.enrolledOrigins.get(origin);
+          if (enrolled === undefined || this.grantedEnrolledOrigins.has(origin)) {
+            continue;
+          }
+          if ((await this.checkHostPermissionStatus(origin)) === "granted") {
+            this.grantedEnrolledOrigins.set(origin, enrolled);
+            const originPromise = activationDone.then(
+              () => activationSucceeded && this.grantedEnrolledOrigins.get(origin) === enrolled,
+            );
+            this.inFlightActivationByOrigin.set(origin, originPromise);
+            newlyGranted.push({ enrolled, promise: originPromise });
+          }
+        }
+      });
+    }
+
+    if (newlyGranted.length > 0) {
+      try {
+        const stillActive = newlyGranted
+          .map((item) => item.enrolled)
+          .filter((e) => this.grantedEnrolledOrigins.get(e.origin) === e);
+        if (stillActive.length > 0) {
+          await clearOriginServiceWorkersAndCache(
+            this.api,
+            stillActive.map((e) => e.origin),
+          );
+          await this.syncEnforcementRules();
+
+          let anyRefreshed = false;
+          for (const enrolled of stillActive) {
+            if (this.grantedEnrolledOrigins.get(enrolled.origin) !== enrolled) {
+              continue;
+            }
+            await this.refreshOrigin(enrolled);
+            anyRefreshed = true;
+          }
+          if (anyRefreshed) {
+            await saveFloors(this.api, this.floors, this.highestSeen);
+            await saveCachedEnvelopes(this.api, this.cachedEnvelopes);
+          }
+          await this.syncContentScripts();
+          await this.syncEnforcementRules();
+
+          const confirmedActive = new Set(
+            stillActive
+              .filter((e) => this.grantedEnrolledOrigins.get(e.origin) === e)
+              .map((e) => e.origin),
+          );
+          if (confirmedActive.size > 0) {
+            const resetTabs = this.verdicts.resetPermissionMissingForOrigins(confirmedActive);
+            for (const item of resetTabs) {
+              if (this.verdicts.getActiveTabVerdict(item.tabId) === item.verdict) {
+                await updateTabBadge(this.api, item.tabId, item.verdict);
+              }
+            }
+          }
+        }
+        activationSucceeded = true;
+        for (const item of newlyGranted) {
+          if (this.grantedEnrolledOrigins.get(item.enrolled.origin) === item.enrolled) {
+            activated.add(item.enrolled.origin);
+          }
+        }
+      } catch (err: unknown) {
+        // Roll back any newly added origin whose activation did not complete so
+        // enforcement stays fail-closed and a later check cleanly retries activation.
+        let rolledBack = false;
+        await this.withUserOriginsLock(async () => {
+          for (const item of newlyGranted) {
+            if (this.grantedEnrolledOrigins.get(item.enrolled.origin) === item.enrolled) {
+              this.grantedEnrolledOrigins.delete(item.enrolled.origin);
+              this.clearOriginRuntimeState(item.enrolled.origin);
+              rolledBack = true;
+            }
+          }
+        });
+        if (rolledBack) {
+          try {
+            await this.syncContentScripts();
+          } catch {
+            // Best-effort cleanup after activation failure.
+          }
+          try {
+            await this.syncEnforcementRules();
+          } catch {
+            // dnrSyncNeedsRetry remains true for subsequent retries.
+          }
+        }
+        throw err;
+      } finally {
+        for (const item of newlyGranted) {
+          if (this.inFlightActivationByOrigin.get(item.enrolled.origin) === item.promise) {
+            this.inFlightActivationByOrigin.delete(item.enrolled.origin);
+          }
+        }
+        releaseActivation();
+      }
+    }
+
+    for (const item of toWait) {
+      if (await item.promise) {
+        activated.add(item.origin);
+      }
+    }
+
+    return activated;
   }
 
   /**
@@ -1229,42 +1424,7 @@ export class KyVerifyController {
    */
   async handlePermissionsAdded(): Promise<void> {
     await this.init();
-    const newlyGranted: EnrolledOrigin[] = [];
-
-    await this.withUserOriginsLock(async () => {
-      for (const enrolled of this.enrolledOrigins.values()) {
-        if (this.grantedEnrolledOrigins.has(enrolled.origin)) {
-          continue;
-        }
-        if ((await this.checkHostPermissionStatus(enrolled.origin)) === "granted") {
-          this.grantedEnrolledOrigins.set(enrolled.origin, enrolled);
-          newlyGranted.push(enrolled);
-        }
-      }
-    });
-
-    if (newlyGranted.length === 0) {
-      return;
-    }
-
-    const newlyGrantedSet = new Set(newlyGranted.map((e) => e.origin));
-    const resetTabs = this.verdicts.resetPermissionMissingForOrigins(newlyGrantedSet);
-    for (const item of resetTabs) {
-      await updateTabBadge(this.api, item.tabId, item.verdict);
-    }
-
-    await clearOriginServiceWorkersAndCache(
-      this.api,
-      newlyGranted.map((e) => e.origin),
-    );
-    await this.syncEnforcementRules();
-    for (const enrolled of newlyGranted) {
-      await this.refreshOrigin(enrolled);
-    }
-    await saveFloors(this.api, this.floors, this.highestSeen);
-    await saveCachedEnvelopes(this.api, this.cachedEnvelopes);
-    await this.syncContentScripts();
-    await this.syncEnforcementRules();
+    await this.reconcileGrantedOrigins();
   }
 
   registerListeners(): void {
@@ -1327,6 +1487,15 @@ export class KyVerifyController {
               );
             if (channelMismatch) {
               this.clearOriginRuntimeState(origin);
+            }
+          }
+          const grantedManaged = new Set(this.grantedEnrolledOrigins.keys());
+          if (grantedManaged.size > 0) {
+            const resetTabs = this.verdicts.resetPermissionMissingForOrigins(grantedManaged);
+            for (const item of resetTabs) {
+              if (this.verdicts.getActiveTabVerdict(item.tabId) === item.verdict) {
+                await updateTabBadge(this.api, item.tabId, item.verdict);
+              }
             }
           }
           const ungrantedManaged = new Set<string>();
@@ -2009,6 +2178,62 @@ export class KyVerifyController {
       return;
     }
 
+    if (
+      !this.grantedEnrolledOrigins.has(origin) ||
+      this.inFlightActivationByOrigin.has(origin)
+    ) {
+      try {
+        await this.reconcileGrantedOrigins([origin]);
+      } catch {
+        // Stay fail-closed if activation fails; a later check can retry.
+      }
+      if (this.mainFrameCommitSeqByTab.get(details.tabId) !== commitSeq) {
+        return;
+      }
+      const postReconcileEnrolled = this.enrolledOrigins.get(origin);
+      if (
+        postReconcileEnrolled === undefined ||
+        postReconcileEnrolled.app !== enrolled.app ||
+        postReconcileEnrolled.channel !== enrolled.channel
+      ) {
+        this.inFlightFirefoxMainFrameByTab.delete(details.tabId);
+        this.pendingFirefoxCommitByTab.delete(details.tabId);
+        this.firefoxUsedSequencesByTab.delete(details.tabId);
+        this.recordClearedTabDoc(details.tabId);
+        this.verdicts.clearTab(details.tabId);
+        await updateTabBadge(this.api, details.tabId, null);
+        return;
+      }
+      if (!this.grantedEnrolledOrigins.has(origin)) {
+        const recheckStatus = await this.checkHostPermissionStatus(origin);
+        if (this.mainFrameCommitSeqByTab.get(details.tabId) !== commitSeq) {
+          return;
+        }
+        if (recheckStatus !== "granted") {
+          const missingDocId = this.nextDocId(details.tabId, details.documentId);
+          this.inFlightFirefoxMainFrameByTab.delete(details.tabId);
+          this.pendingFirefoxCommitByTab.delete(details.tabId);
+          this.firefoxUsedSequencesByTab.delete(details.tabId);
+          const missingVerdict: DocumentVerdictState = {
+            kind: "permission-missing",
+            origin,
+            app: postReconcileEnrolled.app,
+            channel: postReconcileEnrolled.channel,
+            reason: "host-permission-not-granted",
+          };
+          this.verdicts.setVerdict(
+            { tabId: details.tabId, documentId: missingDocId },
+            missingVerdict,
+          );
+          await updateTabBadge(this.api, details.tabId, missingVerdict);
+          if (recheckStatus === "denied" && postReconcileEnrolled.source === "user") {
+            await this.handlePermissionsRemoved();
+          }
+        }
+        return;
+      }
+    }
+
     // On Firefox, filterResponseData already reset the tab verdict at main_frame
     // request start and created a one-shot pendingFirefoxCommit entry bound to
     // that exact filtered navigation. Verification is published ONLY after BOTH
@@ -2599,7 +2824,7 @@ export class KyVerifyController {
         const initialEnrolled = origin !== null ? this.enrolledOrigins.get(origin) ?? null : null;
         const hostPermStatus: HostPermissionStatus =
           origin !== null ? await this.checkHostPermissionStatus(origin) : "denied";
-        const hostPermissionGranted = hostPermStatus === "granted";
+        let hostPermissionGranted = hostPermStatus === "granted";
         let verdict = tabId >= 0 ? this.verdicts.getActiveTabVerdict(tabId) : null;
 
         if (initialEnrolled !== null && !hostPermissionGranted) {
@@ -2622,6 +2847,19 @@ export class KyVerifyController {
           ) {
             await this.handlePermissionsRemoved();
           }
+        } else if (
+          initialEnrolled !== null &&
+          hostPermissionGranted &&
+          (!this.grantedEnrolledOrigins.has(initialEnrolled.origin) ||
+            this.inFlightActivationByOrigin.has(initialEnrolled.origin))
+        ) {
+          try {
+            await this.reconcileGrantedOrigins([initialEnrolled.origin]);
+          } catch {
+            // Activation failed; keep fail-closed state below.
+          }
+          hostPermissionGranted = this.grantedEnrolledOrigins.has(initialEnrolled.origin);
+          verdict = tabId >= 0 ? this.verdicts.getActiveTabVerdict(tabId) : null;
         }
 
         const enrolled = origin !== null ? this.enrolledOrigins.get(origin) ?? null : null;
@@ -2646,7 +2884,7 @@ export class KyVerifyController {
 
       case "kyverify:ui:refresh-manifests": {
         let anyChanged = false;
-        for (const enrolled of this.grantedEnrolledOrigins.values()) {
+        for (const enrolled of [...this.enrolledOrigins.values()]) {
           const changed = await this.maybeRefreshOrigin(enrolled, true);
           if (changed) anyChanged = true;
         }
@@ -2654,13 +2892,47 @@ export class KyVerifyController {
       }
 
       case "kyverify:ui:get-settings-state": {
-        const enrolledList = [...this.enrolledOrigins.values()];
-        const enrolledWithPerm = await Promise.all(
-          enrolledList.map(async (item) => ({
-            ...item,
-            hostPermissionGranted: (await this.checkHostPermissionStatus(item.origin)) === "granted",
+        const initialEnrolled = [...this.enrolledOrigins.values()];
+        const initialChecks = await Promise.all(
+          initialEnrolled.map(async (item) => ({
+            item,
+            status: await this.checkHostPermissionStatus(item.origin),
           })),
         );
+
+        const toActivate: string[] = [];
+        let needsRemovalSync = false;
+        for (const { item, status } of initialChecks) {
+          if (status === "granted") {
+            if (
+              !this.grantedEnrolledOrigins.has(item.origin) ||
+              this.inFlightActivationByOrigin.has(item.origin)
+            ) {
+              toActivate.push(item.origin);
+            }
+          } else if (
+            this.grantedEnrolledOrigins.has(item.origin) ||
+            (status === "denied" && item.source === "user")
+          ) {
+            needsRemovalSync = true;
+          }
+        }
+
+        if (needsRemovalSync) {
+          await this.handlePermissionsRemoved();
+        }
+        if (toActivate.length > 0) {
+          try {
+            await this.reconcileGrantedOrigins(toActivate);
+          } catch {
+            // Activation failed; report live grantedEnrolledOrigins state below.
+          }
+        }
+
+        const enrolledWithPerm = [...this.enrolledOrigins.values()].map((item) => ({
+          ...item,
+          hostPermissionGranted: this.grantedEnrolledOrigins.has(item.origin),
+        }));
         return {
           ok: true,
           browser: this.browserInfo,
@@ -2688,7 +2960,10 @@ export class KyVerifyController {
         } else {
           await this.handlePermissionsRemoved();
         }
-        return { ok: true, hostPermissionGranted: permStatus === "granted" };
+        const hostPermissionGranted = this.enrolledOrigins.has(normalized)
+          ? this.grantedEnrolledOrigins.has(normalized)
+          : permStatus === "granted";
+        return { ok: true, hostPermissionGranted };
       }
 
       case "kyverify:ui:enrol-origin": {

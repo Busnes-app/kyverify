@@ -7185,3 +7185,567 @@ test("handlePermissionsRemoved disables enforcement on API error without deletin
     true,
   );
 });
+
+test("transient permissions.contains error fails closed and recovers automatically on Chrome navigation without reload or explicit recheck", async () => {
+  const fx = await makeTestTrustFixture();
+  const manifest = await makeTestManifest({ sequence: 42, min_sequence: 39 });
+  const env = await signTestReleaseEnvelope({
+    manifest,
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  const savedOrigin = "https://nav-recover.selfhosted.example";
+  const tabId = 60;
+  const fake = createFakeExtensionApi({
+    firefox: false,
+    initialLocalData: {
+      "kyverify.userOrigins": [
+        { origin: savedOrigin, app: "kydrive-web", channel: "stable", source: "user" },
+      ],
+    },
+    grantedOrigins: [savedOrigin],
+    activeTab: { id: tabId, url: `${savedOrigin}/` },
+  });
+
+  assert.ok(fake.api.permissions);
+  const origContains = fake.api.permissions.contains.bind(fake.api.permissions);
+  let throwForSaved = true;
+  fake.api.permissions.contains = async (perms) => {
+    if (throwForSaved && perms.origins?.includes(`${savedOrigin}/*`) === true) {
+      throw new Error("transient permissions API failure");
+    }
+    return origContains(perms);
+  };
+
+  let originManifestFetches = 0;
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (url.startsWith(`${savedOrigin}/`)) {
+        originManifestFetches += 1;
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      if (url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  // Fail closed while permissions.contains throws: no DNR, no content script, no manifest fetch, enrollment kept.
+  assert.equal(originManifestFetches, 0);
+  assert.equal(
+    fake.dnrRules.some((r) => r.condition.urlFilter === `|${savedOrigin}/`),
+    false,
+  );
+  assert.equal(
+    fake.getRegisteredScripts().some((s) => s.matches.includes(`${savedOrigin}/*`)),
+    false,
+  );
+
+  await navigateChrome(fake, controller, {
+    tabId,
+    frameId: 0,
+    url: `${savedOrigin}/`,
+    documentId: "doc-while-throwing",
+  });
+  assert.equal(fake.badgeByTab.get(tabId), "PERM");
+
+  const refreshDuringError = (await controller.handleMessage(
+    { type: "kyverify:ui:refresh-manifests" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  )) as { readonly ok: boolean; readonly changed: boolean };
+  assert.equal(refreshDuringError.ok, true);
+  assert.equal(originManifestFetches, 0);
+  assert.equal(
+    fake.dnrRules.some((r) => r.condition.urlFilter === `|${savedOrigin}/`),
+    false,
+  );
+
+  // Transient error clears. Do NOT call handlePermissionsAdded or recheck-origin-permission.
+  throwForSaved = false;
+
+  // Navigation 1 detects the recovered permission, runs full activation, and leaves this
+  // pre-DNR document unverified (not stuck on PERM and never falsely verified).
+  await navigateChrome(fake, controller, {
+    tabId,
+    frameId: 0,
+    url: `${savedOrigin}/`,
+    documentId: "doc-first-after-recovery",
+  });
+  assert.ok(originManifestFetches > 0);
+  assert.equal(
+    fake.dnrRules.some((r) => r.condition.urlFilter === `|${savedOrigin}/`),
+    true,
+  );
+  assert.equal(
+    fake.getRegisteredScripts().some((s) => s.matches.includes(`${savedOrigin}/*`)),
+    true,
+  );
+  assert.equal(fake.badgeByTab.get(tabId), "");
+
+  // Navigation 2 loads under the newly installed DNR policy and verifies automatically.
+  await navigateChrome(fake, controller, {
+    tabId,
+    frameId: 0,
+    url: `${savedOrigin}/`,
+    documentId: "doc-second-after-recovery",
+  });
+  assert.equal(fake.badgeByTab.get(tabId), "OK");
+
+  const hello = (await controller.handleMessage(
+    { type: "kyverify:cs:hello" },
+    {
+      id: "ext-test-id",
+      origin: savedOrigin,
+      url: `${savedOrigin}/`,
+      frameId: 0,
+      documentId: "doc-second-after-recovery",
+      tab: { id: tabId, url: `${savedOrigin}/` },
+    },
+  )) as { readonly ok: boolean; readonly verified?: boolean };
+  assert.equal(hello.ok, true);
+  assert.equal(hello.verified, true);
+});
+
+test("transient permissions.contains error recovers automatically via popup, settings, and manifest refresh, and stays fail-closed if activation fails", async () => {
+  const fx = await makeTestTrustFixture();
+  const manifest = await makeTestManifest({ sequence: 42, min_sequence: 39 });
+  const env = await signTestReleaseEnvelope({
+    manifest,
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  const uiPaths: ReadonlyArray<"popup" | "settings" | "refresh"> = [
+    "popup",
+    "settings",
+    "refresh",
+  ];
+
+  for (const trigger of uiPaths) {
+    const savedOrigin = `https://${trigger}-recover.selfhosted.example`;
+    const tabId = 61;
+    const fake = createFakeExtensionApi({
+      firefox: false,
+      initialLocalData: {
+        "kyverify.userOrigins": [
+          { origin: savedOrigin, app: "kydrive-web", channel: "stable", source: "user" },
+        ],
+      },
+      grantedOrigins: [savedOrigin],
+      activeTab: { id: tabId, url: `${savedOrigin}/` },
+    });
+
+    assert.ok(fake.api.permissions);
+    const origContains = fake.api.permissions.contains.bind(fake.api.permissions);
+    let throwForSaved = true;
+    fake.api.permissions.contains = async (perms) => {
+      if (throwForSaved && perms.origins?.includes(`${savedOrigin}/*`) === true) {
+        throw new Error("transient permissions error");
+      }
+      return origContains(perms);
+    };
+
+    const controller = new KyVerifyController(fake.api, {
+      trustAnchors: fx.trustAnchors1of1,
+      browserInfo: { name: "chrome", majorVersion: "141" },
+      fetchFn: async (url) => {
+        if (url.startsWith(`${savedOrigin}/`) || url.includes("kydrive-web")) {
+          return new Response(JSON.stringify(env), { status: 200 });
+        }
+        return new Response("", { status: 404 });
+      },
+    });
+    controller.registerListeners();
+    await controller.init();
+
+    await navigateChrome(fake, controller, {
+      tabId,
+      frameId: 0,
+      url: `${savedOrigin}/`,
+      documentId: `doc-err-${trigger}`,
+    });
+    assert.equal(fake.badgeByTab.get(tabId), "PERM");
+
+    // Transient permission error clears.
+    throwForSaved = false;
+
+    if (trigger === "popup") {
+      const popup = (await controller.handleMessage(
+        { type: "kyverify:ui:get-popup-state" },
+        { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/popup.html" },
+      )) as {
+        readonly ok: boolean;
+        readonly hostPermissionGranted: boolean;
+        readonly verdict: { readonly kind: string } | null;
+      };
+      assert.equal(popup.ok, true);
+      assert.equal(popup.hostPermissionGranted, true);
+      assert.equal(popup.verdict?.kind, "unknown");
+      assert.equal(fake.badgeByTab.get(tabId), "");
+    } else if (trigger === "settings") {
+      // Simulate a transient DNR update error first: settings MUST NOT claim Granted while unactivated.
+      assert.ok(fake.api.declarativeNetRequest);
+      const origUpdate = fake.api.declarativeNetRequest.updateDynamicRules.bind(
+        fake.api.declarativeNetRequest,
+      );
+      let failDnrOnce = true;
+      fake.api.declarativeNetRequest.updateDynamicRules = async (opts) => {
+        if (failDnrOnce) {
+          failDnrOnce = false;
+          throw new Error("transient DNR failure during recovery");
+        }
+        return origUpdate(opts);
+      };
+      const failedSettings = (await controller.handleMessage(
+        { type: "kyverify:ui:get-settings-state" },
+        { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+      )) as {
+        readonly enrolledOrigins: ReadonlyArray<{
+          readonly origin: string;
+          readonly hostPermissionGranted: boolean;
+        }>;
+      };
+      const failedEntry = failedSettings.enrolledOrigins.find((o) => o.origin === savedOrigin);
+      assert.equal(failedEntry?.hostPermissionGranted, false);
+      assert.equal(fake.badgeByTab.get(tabId), "PERM");
+
+      // Next settings load succeeds and restores enforcement cleanly.
+      const settings = (await controller.handleMessage(
+        { type: "kyverify:ui:get-settings-state" },
+        { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+      )) as {
+        readonly enrolledOrigins: ReadonlyArray<{
+          readonly origin: string;
+          readonly hostPermissionGranted: boolean;
+        }>;
+      };
+      const entry = settings.enrolledOrigins.find((o) => o.origin === savedOrigin);
+      assert.equal(entry?.hostPermissionGranted, true);
+      assert.equal(fake.badgeByTab.get(tabId), "");
+    } else {
+      const refreshed = (await controller.handleMessage(
+        { type: "kyverify:ui:refresh-manifests" },
+        { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+      )) as { readonly ok: boolean; readonly changed: boolean };
+      assert.equal(refreshed.ok, true);
+      assert.equal(refreshed.changed, true);
+      assert.equal(fake.badgeByTab.get(tabId), "");
+    }
+
+    assert.equal(
+      fake.dnrRules.some((r) => r.condition.urlFilter === `|${savedOrigin}/`),
+      true,
+      `expected DNR rule restored via ${trigger}`,
+    );
+    assert.equal(
+      fake.getRegisteredScripts().some((s) => s.matches.includes(`${savedOrigin}/*`)),
+      true,
+      `expected content script restored via ${trigger}`,
+    );
+
+    // Next page load verifies immediately to OK.
+    await navigateChrome(fake, controller, {
+      tabId,
+      frameId: 0,
+      url: `${savedOrigin}/`,
+      documentId: `doc-ok-${trigger}`,
+    });
+    assert.equal(fake.badgeByTab.get(tabId), "OK");
+  }
+});
+
+test("transient permissions.contains error recovers automatically on Firefox navigation without reload or explicit recheck", async () => {
+  const fx = await makeTestTrustFixture();
+  const indexHtml = "<!doctype html><title>KyDrive Firefox Recovery</title>";
+  const manifest = await makeTestManifest({
+    sequence: 42,
+    min_sequence: 39,
+    htmlBytes: utf8ToBytes(indexHtml),
+  });
+  const env = await signTestReleaseEnvelope({
+    manifest,
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  const savedOrigin = "https://ff-recover.selfhosted.example";
+  const tabId = 62;
+  const fake = createFakeExtensionApi({
+    firefox: true,
+    initialLocalData: {
+      "kyverify.userOrigins": [
+        { origin: savedOrigin, app: "kydrive-web", channel: "stable", source: "user" },
+      ],
+    },
+    grantedOrigins: [savedOrigin],
+    activeTab: { id: tabId, url: `${savedOrigin}/` },
+  });
+
+  assert.ok(fake.api.permissions);
+  const origContains = fake.api.permissions.contains.bind(fake.api.permissions);
+  let throwForSaved = true;
+  fake.api.permissions.contains = async (perms) => {
+    if (throwForSaved && perms.origins?.includes(`${savedOrigin}/*`) === true) {
+      throw new Error("transient Firefox permissions error");
+    }
+    return origContains(perms);
+  };
+
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "firefox", majorVersion: "136" },
+    fetchFn: async (url) => {
+      if (url.startsWith(`${savedOrigin}/`) || url.includes("kydrive-web")) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  // While throwing: no StreamFilter, no content script, commit marks PERM, saved enrollment kept.
+  await fake.triggerBeforeRequest({
+    requestId: "ff-err-1",
+    url: `${savedOrigin}/`,
+    tabId,
+    frameId: 0,
+    type: "main_frame",
+  });
+  assert.equal(fake.getFilterRecord("ff-err-1"), undefined);
+  await controller.handleMainFrameCommit({ tabId, frameId: 0, url: `${savedOrigin}/` });
+  assert.equal(fake.badgeByTab.get(tabId), "PERM");
+  assert.equal(
+    fake.getRegisteredScripts().some((s) => s.matches.includes(`${savedOrigin}/*`)),
+    false,
+  );
+
+  // Transient error clears; next commit activates enforcement automatically without explicit recheck.
+  throwForSaved = false;
+  await fake.triggerBeforeRequest({
+    requestId: "ff-recover-1",
+    url: `${savedOrigin}/`,
+    tabId,
+    frameId: 0,
+    type: "main_frame",
+  });
+  assert.equal(fake.getFilterRecord("ff-recover-1"), undefined);
+  await controller.handleMainFrameCommit({ tabId, frameId: 0, url: `${savedOrigin}/` });
+  assert.equal(fake.badgeByTab.get(tabId), "");
+  assert.equal(
+    fake.getRegisteredScripts().some((s) => s.matches.includes(`${savedOrigin}/*`)),
+    true,
+  );
+
+  // Following navigation attaches StreamFilter and verifies cleanly to OK.
+  await fake.triggerBeforeRequest({
+    requestId: "ff-recover-2",
+    url: `${savedOrigin}/`,
+    tabId,
+    frameId: 0,
+    type: "main_frame",
+  });
+  const rec = fake.getFilterRecord("ff-recover-2");
+  assert.ok(rec);
+  const bytes = utf8ToBytes(indexHtml);
+  rec.filter.ondata?.({ data: bytes.buffer as ArrayBuffer });
+  rec.filter.onstop?.();
+  await waitForFilterDone(rec);
+  await controller.handleMainFrameCommit({ tabId, frameId: 0, url: `${savedOrigin}/` });
+  assert.equal(fake.badgeByTab.get(tabId), "OK");
+});
+
+test("real host permission revocation stays disabled across navigation, popup, settings, and refresh until granted again", async () => {
+  const fx = await makeTestTrustFixture();
+  const manifest = await makeTestManifest({ sequence: 42, min_sequence: 39 });
+  const env = await signTestReleaseEnvelope({
+    manifest,
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+
+  const managedOrigin = "https://managed-revoke.corp.example";
+  const userOrigin = "https://user-revoke.selfhosted.example";
+  const managedTabId = 63;
+  const userTabId = 64;
+  const fake = createFakeExtensionApi({
+    firefox: false,
+    managedData: {
+      origins: [{ origin: managedOrigin, app: "kydrive-web", channel: "stable" }],
+    },
+    initialLocalData: {
+      "kyverify.userOrigins": [
+        { origin: userOrigin, app: "kydrive-web", channel: "stable", source: "user" },
+      ],
+    },
+    grantedOrigins: [managedOrigin, userOrigin],
+    activeTab: { id: managedTabId, url: `${managedOrigin}/` },
+  });
+
+  let managedFetchesAfterRevoke = 0;
+  let userFetchesAfterRevoke = 0;
+  let countingRevokedFetches = false;
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) => {
+      if (countingRevokedFetches && url.startsWith(`${managedOrigin}/`)) {
+        managedFetchesAfterRevoke += 1;
+      }
+      if (countingRevokedFetches && url.startsWith(`${userOrigin}/`)) {
+        userFetchesAfterRevoke += 1;
+      }
+      if (
+        url.startsWith(`${managedOrigin}/`) ||
+        url.startsWith(`${userOrigin}/`) ||
+        url.includes("kydrive-web") ||
+        url.includes("kypost-web")
+      ) {
+        return new Response(JSON.stringify(env), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    },
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  await navigateChrome(fake, controller, {
+    tabId: managedTabId,
+    frameId: 0,
+    url: `${managedOrigin}/`,
+    documentId: "doc-managed-ok",
+  });
+  await navigateChrome(fake, controller, {
+    tabId: userTabId,
+    frameId: 0,
+    url: `${userOrigin}/`,
+    documentId: "doc-user-ok",
+  });
+  assert.equal(fake.badgeByTab.get(managedTabId), "OK");
+  assert.equal(fake.badgeByTab.get(userTabId), "OK");
+
+  // Confirmed revocation of both origins.
+  fake.revokeOriginPermission(managedOrigin);
+  fake.revokeOriginPermission(userOrigin);
+  await controller.handlePermissionsRemoved();
+  countingRevokedFetches = true;
+
+  assert.equal(fake.badgeByTab.get(managedTabId), "PERM");
+  assert.equal(fake.badgeByTab.get(userTabId), "PERM");
+  assert.equal(
+    fake.dnrRules.some(
+      (r) =>
+        r.condition.urlFilter === `|${managedOrigin}/` ||
+        r.condition.urlFilter === `|${userOrigin}/`,
+    ),
+    false,
+  );
+  assert.deepEqual(fake.localData["kyverify.userOrigins"], []);
+
+  // Subsequent navigation, popup, settings, manifest refresh, and handlePermissionsAdded MUST keep both disabled.
+  await navigateChrome(fake, controller, {
+    tabId: managedTabId,
+    frameId: 0,
+    url: `${managedOrigin}/`,
+    documentId: "doc-managed-revoked",
+  });
+  await navigateChrome(fake, controller, {
+    tabId: userTabId,
+    frameId: 0,
+    url: `${userOrigin}/`,
+    documentId: "doc-user-revoked",
+  });
+  assert.equal(fake.badgeByTab.get(managedTabId), "PERM");
+  assert.equal(fake.badgeByTab.get(userTabId), "");
+
+  const popup = (await controller.handleMessage(
+    { type: "kyverify:ui:get-popup-state" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/popup.html" },
+  )) as {
+    readonly hostPermissionGranted: boolean;
+    readonly verdict: { readonly kind: string } | null;
+  };
+  assert.equal(popup.hostPermissionGranted, false);
+  assert.equal(popup.verdict?.kind, "permission-missing");
+
+  const settings = (await controller.handleMessage(
+    { type: "kyverify:ui:get-settings-state" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  )) as {
+    readonly enrolledOrigins: ReadonlyArray<{
+      readonly origin: string;
+      readonly hostPermissionGranted: boolean;
+    }>;
+  };
+  assert.equal(
+    settings.enrolledOrigins.find((o) => o.origin === managedOrigin)?.hostPermissionGranted,
+    false,
+  );
+  assert.equal(
+    settings.enrolledOrigins.find((o) => o.origin === userOrigin),
+    undefined,
+  );
+
+  await controller.handleMessage(
+    { type: "kyverify:ui:refresh-manifests" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
+  );
+  await controller.handlePermissionsAdded();
+
+  assert.equal(managedFetchesAfterRevoke, 0);
+  assert.equal(userFetchesAfterRevoke, 0);
+  assert.equal(
+    fake.dnrRules.some(
+      (r) =>
+        r.condition.urlFilter === `|${managedOrigin}/` ||
+        r.condition.urlFilter === `|${userOrigin}/`,
+    ),
+    false,
+  );
+  assert.equal(
+    fake.getRegisteredScripts().some(
+      (s) => s.matches.includes(`${managedOrigin}/*`) || s.matches.includes(`${userOrigin}/*`),
+    ),
+    false,
+  );
+
+  // Granting host permission again for managedOrigin allows automatic recovery on the next check,
+  // while pruned userOrigin stays unenrolled even if host permission is re-granted.
+  fake.grantOriginPermission(managedOrigin);
+  fake.grantOriginPermission(userOrigin);
+  const popupAfterRegrant = (await controller.handleMessage(
+    { type: "kyverify:ui:get-popup-state" },
+    { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/popup.html" },
+  )) as {
+    readonly hostPermissionGranted: boolean;
+    readonly verdict: { readonly kind: string } | null;
+  };
+  assert.equal(popupAfterRegrant.hostPermissionGranted, true);
+  assert.equal(popupAfterRegrant.verdict?.kind, "unknown");
+  assert.equal(
+    fake.dnrRules.some((r) => r.condition.urlFilter === `|${managedOrigin}/`),
+    true,
+  );
+  assert.equal(
+    fake.dnrRules.some((r) => r.condition.urlFilter === `|${userOrigin}/`),
+    false,
+  );
+
+  await navigateChrome(fake, controller, {
+    tabId: managedTabId,
+    frameId: 0,
+    url: `${managedOrigin}/`,
+    documentId: "doc-managed-regranted",
+  });
+  assert.equal(fake.badgeByTab.get(managedTabId), "OK");
+});
