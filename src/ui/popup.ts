@@ -9,6 +9,8 @@ import type { DocumentVerdictState } from "../core/boundary.js";
 import {
   CHROME_EDGE_FIRST_RUN_LIMIT_COPY,
   getPopupVerifiedCopy,
+  PERMISSION_MISSING_COPY,
+  PERMISSION_MISSING_HEADING,
   type SupportedBrowserKind,
 } from "../core/copy.js";
 
@@ -18,6 +20,7 @@ interface PopupStateResponse {
   readonly version: string;
   readonly origin: string | null;
   readonly enrolled: EnrolledOrigin | null;
+  readonly hostPermissionGranted: boolean;
   readonly verdict: DocumentVerdictState | null;
   readonly firstRunDismissed: boolean;
 }
@@ -58,6 +61,9 @@ async function initPopup(): Promise<void> {
   const verdictHeading = document.getElementById("verdict-heading");
   const verdictCopy = document.getElementById("verdict-copy");
   const verdictMeta = document.getElementById("verdict-meta");
+  const permissionActions = document.getElementById("permission-actions");
+  const grantPermissionBtn = document.getElementById("grant-permission");
+  const permissionStatus = document.getElementById("permission-status");
   const mismatchActions = document.getElementById("mismatch-actions");
   const openMismatchBtn = document.getElementById("open-mismatch");
   const enrolCard = document.getElementById("enrol-card");
@@ -79,7 +85,74 @@ async function initPopup(): Promise<void> {
     verdictMeta.textContent = "";
     const verdict = resp.verdict;
 
-    if (resp.enrolled === null) {
+    if (
+      verdict?.kind === "permission-missing" ||
+      (resp.enrolled !== null && !resp.hostPermissionGranted)
+    ) {
+      verdictBanner.className = "banner banner-warn";
+      if (brandIcon) brandIcon.src = "../icons/shield-amber-32.png";
+      verdictHeading.textContent = PERMISSION_MISSING_HEADING;
+      verdictCopy.textContent = PERMISSION_MISSING_COPY;
+      const app = verdict?.kind === "permission-missing" ? verdict.app : resp.enrolled?.app;
+      const originLabel =
+        verdict?.kind === "permission-missing"
+          ? verdict.origin
+          : (resp.enrolled?.origin ?? resp.origin ?? "");
+      if (app !== undefined) {
+        addMetaRow(verdictMeta, "App", KY_APP_LABELS[app]);
+      }
+      if (originLabel.length > 0) {
+        addMetaRow(verdictMeta, "Origin", originLabel, true);
+      }
+      verdictMeta.classList.remove("hidden");
+
+      // For managed or built-in origins missing host permission, provide an
+      // explicit user-gesture button requesting permission strictly for this origin.
+      if (resp.enrolled !== null && permissionActions && grantPermissionBtn) {
+        permissionActions.classList.remove("hidden");
+        const targetOrigin = resp.enrolled.origin;
+        grantPermissionBtn.addEventListener("click", () => {
+          const matchPattern = originToMatchPattern(targetOrigin);
+          if (matchPattern === null || api.permissions === undefined) {
+            if (permissionStatus) {
+              permissionStatus.textContent =
+                "Can't verify: browser host permission API is unavailable.";
+              permissionStatus.classList.remove("hidden");
+            }
+            return;
+          }
+          // Call permissions.request directly from the click handler (user gesture).
+          void api.permissions
+            .request({ origins: [matchPattern] })
+            .then(async (granted) => {
+              if (!granted) {
+                if (permissionStatus) {
+                  permissionStatus.textContent =
+                    "Can't verify: host permission was not granted.";
+                  permissionStatus.classList.remove("hidden");
+                }
+                return;
+              }
+              await api.runtime.sendMessage({
+                type: "kyverify:ui:recheck-origin-permission",
+                origin: targetOrigin,
+              });
+              if (permissionStatus) {
+                permissionStatus.textContent =
+                  "Host permission granted. Reload this tab to verify it.";
+                permissionStatus.classList.remove("hidden");
+              }
+            })
+            .catch(() => {
+              if (permissionStatus) {
+                permissionStatus.textContent =
+                  "Can't verify: host permission request failed.";
+                permissionStatus.classList.remove("hidden");
+              }
+            });
+        });
+      }
+    } else if (resp.enrolled === null) {
       verdictBanner.className = "banner";
       if (brandIcon) brandIcon.src = "../icons/shield-grey-32.png";
       verdictHeading.textContent = "Site not enrolled";
@@ -146,40 +219,53 @@ async function initPopup(): Promise<void> {
     enrolAppSelect.addEventListener("change", updatePrompt);
 
     enrolButton.addEventListener("click", () => {
-      void (async () => {
-        const app = enrolAppSelect.value as KyAppId;
-        if (api.permissions !== undefined && resp.origin !== null) {
-          const matchPattern = originToMatchPattern(resp.origin);
-          if (matchPattern === null) {
-            if (enrolStatus) {
-              enrolStatus.textContent = "Invalid HTTPS origin.";
-              enrolStatus.classList.remove("hidden");
-            }
-            return;
-          }
-          const granted = await api.permissions.request({ origins: [matchPattern] });
-          if (!granted) {
-            if (enrolStatus) {
-              enrolStatus.textContent = "Host permission was not granted.";
-              enrolStatus.classList.remove("hidden");
-            }
-            return;
-          }
-        }
-        const res = (await api.runtime.sendMessage({
-          type: "kyverify:ui:enrol-origin",
-          origin: resp.origin,
-          app,
-          channel: "stable",
-        })) as { readonly ok?: boolean; readonly error?: string } | null;
+      const app = enrolAppSelect.value as KyAppId;
+      if (resp.origin === null || api.permissions === undefined) {
         if (enrolStatus) {
-          enrolStatus.textContent =
-            res?.ok === true
-              ? "Origin enrolled. Reload the tab to verify it."
-              : `Could not enrol origin: ${res?.error ?? "unknown error"}`;
+          enrolStatus.textContent = "Can't verify: browser host permission API is unavailable.";
           enrolStatus.classList.remove("hidden");
         }
-      })();
+        return;
+      }
+      const matchPattern = originToMatchPattern(resp.origin);
+      if (matchPattern === null) {
+        if (enrolStatus) {
+          enrolStatus.textContent = "Invalid HTTPS origin.";
+          enrolStatus.classList.remove("hidden");
+        }
+        return;
+      }
+      // Call permissions.request directly from the click gesture for this exact origin only.
+      void api.permissions
+        .request({ origins: [matchPattern] })
+        .then(async (granted) => {
+          if (!granted) {
+            if (enrolStatus) {
+              enrolStatus.textContent = `Can't verify: host permission was not granted for ${resp.origin}.`;
+              enrolStatus.classList.remove("hidden");
+            }
+            return;
+          }
+          const res = (await api.runtime.sendMessage({
+            type: "kyverify:ui:enrol-origin",
+            origin: resp.origin,
+            app,
+            channel: "stable",
+          })) as { readonly ok?: boolean; readonly error?: string } | null;
+          if (enrolStatus) {
+            enrolStatus.textContent =
+              res?.ok === true
+                ? "Origin enrolled. Reload the tab to verify it."
+                : `Could not enrol origin: ${res?.error ?? "unknown error"}`;
+            enrolStatus.classList.remove("hidden");
+          }
+        })
+        .catch(() => {
+          if (enrolStatus) {
+            enrolStatus.textContent = "Can't verify: host permission request failed.";
+            enrolStatus.classList.remove("hidden");
+          }
+        });
     });
   }
 }

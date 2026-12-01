@@ -1,4 +1,5 @@
 import { getExtensionApi } from "../background/api.js";
+import type { WebExtensionApi } from "../env/webextension.d.ts";
 import {
   KY_APP_LABELS,
   normalizeHttpsOrigin,
@@ -15,11 +16,15 @@ import {
 import type { ManagedConfig } from "../core/managed-config.js";
 import type { ZentriReportPreference } from "../core/report.js";
 
+interface EnrolledOriginWithPermission extends EnrolledOrigin {
+  readonly hostPermissionGranted: boolean;
+}
+
 interface SettingsStateResponse {
   readonly ok: boolean;
   readonly browser: { readonly name: SupportedBrowserKind; readonly majorVersion: string };
   readonly version: string;
-  readonly enrolledOrigins: readonly EnrolledOrigin[];
+  readonly enrolledOrigins: readonly EnrolledOriginWithPermission[];
   readonly managedConfig: ManagedConfig;
   readonly zentriPreference: ZentriReportPreference;
   readonly floors: Readonly<Record<string, number>>;
@@ -34,8 +39,7 @@ function addKv(dl: HTMLElement, key: string, value: string, mono = false): void 
   dl.append(dt, dd);
 }
 
-async function renderSettings(): Promise<void> {
-  const api = getExtensionApi();
+export async function renderSettings(api: WebExtensionApi = getExtensionApi()): Promise<void> {
   const resp = (await api.runtime.sendMessage({
     type: "kyverify:ui:get-settings-state",
   })) as SettingsStateResponse | null;
@@ -71,23 +75,89 @@ async function renderSettings(): Promise<void> {
       tdChannel.textContent = item.channel;
       const tdSource = document.createElement("td");
       tdSource.textContent = item.source;
+      const tdPerm = document.createElement("td");
+      tdPerm.textContent = item.hostPermissionGranted ? "Granted" : "Not granted";
       const tdAction = document.createElement("td");
+      const actionButtons: HTMLButtonElement[] = [];
+      if (!item.hostPermissionGranted) {
+        const grantBtn = document.createElement("button");
+        grantBtn.type = "button";
+        grantBtn.className = "primary";
+        grantBtn.textContent = "Grant permission";
+        grantBtn.addEventListener("click", () => {
+          const matchPattern = originToMatchPattern(item.origin);
+          const statusEl = document.getElementById("origin-form-status");
+          if (matchPattern === null || api.permissions === undefined) {
+            if (statusEl) {
+              statusEl.textContent = "Can't verify: browser host permission API is unavailable.";
+              statusEl.classList.remove("hidden");
+            }
+            return;
+          }
+          // Call permissions.request directly in the click handler (user gesture).
+          void api.permissions
+            .request({ origins: [matchPattern] })
+            .then(async (granted) => {
+              if (!granted) {
+                if (statusEl) {
+                  statusEl.textContent = `Can't verify: host permission was not granted for ${item.origin}.`;
+                  statusEl.classList.remove("hidden");
+                }
+                return;
+              }
+              await api.runtime.sendMessage({
+                type: "kyverify:ui:recheck-origin-permission",
+                origin: item.origin,
+              });
+              if (statusEl) {
+                statusEl.textContent = `Host permission granted for ${item.origin}. Reload open tabs to verify.`;
+                statusEl.classList.remove("hidden");
+              }
+              await renderSettings(api);
+            })
+            .catch(() => {
+              if (statusEl) {
+                statusEl.textContent = "Can't verify: host permission request failed.";
+                statusEl.classList.remove("hidden");
+              }
+            });
+        });
+        actionButtons.push(grantBtn);
+      }
       if (item.source === "user") {
         const rmBtn = document.createElement("button");
         rmBtn.type = "button";
         rmBtn.textContent = "Remove";
         rmBtn.addEventListener("click", () => {
           void (async () => {
-            await api.runtime.sendMessage({
-              type: "kyverify:ui:remove-origin",
-              origin: item.origin,
-            });
-            await renderSettings();
+            const statusEl = document.getElementById("origin-form-status");
+            try {
+              const res = (await api.runtime.sendMessage({
+                type: "kyverify:ui:remove-origin",
+                origin: item.origin,
+              })) as { readonly ok?: boolean; readonly error?: string } | null;
+              if (res?.ok !== true && statusEl) {
+                statusEl.textContent = `Could not remove ${item.origin}: ${res?.error ?? "unknown error"}`;
+                statusEl.classList.remove("hidden");
+              }
+              await renderSettings(api);
+            } catch {
+              if (statusEl) {
+                statusEl.textContent = `Could not remove ${item.origin}.`;
+                statusEl.classList.remove("hidden");
+              }
+            }
           })();
         });
-        tdAction.appendChild(rmBtn);
+        actionButtons.push(rmBtn);
       }
-      tr.append(tdOrigin, tdApp, tdChannel, tdSource, tdAction);
+      if (actionButtons.length > 0) {
+        const actions = document.createElement("div");
+        actions.className = "row";
+        actions.append(...actionButtons);
+        tdAction.appendChild(actions);
+      }
+      tr.append(tdOrigin, tdApp, tdChannel, tdSource, tdPerm, tdAction);
       tbody.appendChild(tr);
     }
   }
@@ -153,8 +223,7 @@ async function renderSettings(): Promise<void> {
   }
 }
 
-function wireOriginForm(): void {
-  const api = getExtensionApi();
+function wireOriginForm(api: WebExtensionApi): void {
   const form = document.getElementById("add-origin-form");
   const originInput = document.getElementById("origin-input") as HTMLInputElement | null;
   const appSelect = document.getElementById("app-select") as HTMLSelectElement | null;
@@ -163,68 +232,84 @@ function wireOriginForm(): void {
 
   form?.addEventListener("submit", (event) => {
     event.preventDefault();
-    void (async () => {
-      if (!originInput || !appSelect || !channelSelect || !statusEl) {
-        return;
-      }
-      const normalized = normalizeHttpsOrigin(originInput.value.trim());
-      if (normalized === null) {
-        statusEl.textContent = "Enter an exact HTTPS origin (for example https://drive.example.com).";
-        statusEl.classList.remove("hidden");
-        return;
-      }
-      if (api.permissions !== undefined) {
-        const matchPattern = originToMatchPattern(normalized);
-        if (matchPattern === null) {
-          statusEl.textContent = "Invalid HTTPS origin.";
-          statusEl.classList.remove("hidden");
-          return;
-        }
-        const granted = await api.permissions.request({ origins: [matchPattern] });
+    if (!originInput || !appSelect || !channelSelect || !statusEl) {
+      return;
+    }
+    const normalized = normalizeHttpsOrigin(originInput.value.trim());
+    if (normalized === null) {
+      statusEl.textContent = "Enter an exact HTTPS origin (for example https://drive.example.com).";
+      statusEl.classList.remove("hidden");
+      return;
+    }
+    const matchPattern = originToMatchPattern(normalized);
+    if (matchPattern === null) {
+      statusEl.textContent = "Invalid HTTPS origin.";
+      statusEl.classList.remove("hidden");
+      return;
+    }
+    if (api.permissions === undefined) {
+      statusEl.textContent = "Can't verify: browser host permission API is unavailable.";
+      statusEl.classList.remove("hidden");
+      return;
+    }
+    const selectedApp = appSelect.value as KyAppId;
+    const selectedChannel = channelSelect.value as ReleaseChannel;
+    // Call permissions.request directly from the submit gesture for this exact origin only.
+    void api.permissions
+      .request({ origins: [matchPattern] })
+      .then(async (granted) => {
         if (!granted) {
-          statusEl.textContent = "Host permission was not granted.";
+          statusEl.textContent = `Can't verify: host permission was not granted for ${normalized}.`;
           statusEl.classList.remove("hidden");
           return;
         }
-      }
-      const res = (await api.runtime.sendMessage({
-        type: "kyverify:ui:enrol-origin",
-        origin: normalized,
-        app: appSelect.value as KyAppId,
-        channel: channelSelect.value as ReleaseChannel,
-      })) as { readonly ok?: boolean; readonly error?: string } | null;
+        const res = (await api.runtime.sendMessage({
+          type: "kyverify:ui:enrol-origin",
+          origin: normalized,
+          app: selectedApp,
+          channel: selectedChannel,
+        })) as { readonly ok?: boolean; readonly error?: string } | null;
 
-      if (res?.ok === true) {
-        originInput.value = "";
-        statusEl.textContent = `Enrolled ${normalized}.`;
+        if (res?.ok === true) {
+          originInput.value = "";
+          statusEl.textContent = `Enrolled ${normalized}.`;
+          statusEl.classList.remove("hidden");
+          await renderSettings(api);
+        } else {
+          statusEl.textContent = `Failed to enrol: ${res?.error ?? "unknown error"}`;
+          statusEl.classList.remove("hidden");
+        }
+      })
+      .catch(() => {
+        statusEl.textContent = "Can't verify: host permission request failed.";
         statusEl.classList.remove("hidden");
-        await renderSettings();
-      } else {
-        statusEl.textContent = `Failed to enrol: ${res?.error ?? "unknown error"}`;
-        statusEl.classList.remove("hidden");
-      }
-    })();
+      });
   });
 }
 
-wireOriginForm();
-document.getElementById("refresh-manifests")?.addEventListener("click", () => {
-  void (async () => {
-    const api = getExtensionApi();
-    const status = document.getElementById("refresh-status");
-    if (status) status.textContent = "Refreshing...";
-    const res = (await api.runtime.sendMessage({
-      type: "kyverify:ui:refresh-manifests",
-    })) as { readonly ok?: boolean; readonly changed?: boolean } | null;
-    if (status) {
-      status.textContent =
-        res?.ok === true
-          ? res.changed
-            ? "Updated accepted releases."
-            : "Manifests are up to date."
-          : "Refresh failed.";
-    }
-    await renderSettings();
-  })();
-});
-void renderSettings();
+export function initSettingsPage(api: WebExtensionApi = getExtensionApi()): void {
+  wireOriginForm(api);
+  document.getElementById("refresh-manifests")?.addEventListener("click", () => {
+    void (async () => {
+      const status = document.getElementById("refresh-status");
+      if (status) status.textContent = "Refreshing...";
+      const res = (await api.runtime.sendMessage({
+        type: "kyverify:ui:refresh-manifests",
+      })) as { readonly ok?: boolean; readonly changed?: boolean } | null;
+      if (status) {
+        status.textContent =
+          res?.ok === true
+            ? res.changed
+              ? "Updated accepted releases."
+              : "Manifests are up to date."
+            : "Refresh failed.";
+      }
+      await renderSettings(api);
+    })();
+  });
+  void renderSettings(api);
+}
+
+if (typeof document !== "undefined") {
+  initSettingsPage();
+}

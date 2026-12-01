@@ -6,7 +6,7 @@
  */
 
 import type { DocumentVerdictState } from "../core/boundary.js";
-import { DISPLAY_NAME } from "../core/copy.js";
+import { DISPLAY_NAME, PERMISSION_MISSING_TITLE } from "../core/copy.js";
 import type { WebExtensionApi } from "../env/webextension.d.ts";
 
 export type ShieldTone = "grey" | "green" | "amber" | "red";
@@ -53,6 +53,16 @@ export async function updateTabBadge(
         await api.action.setTitle({
           tabId,
           title: `${DISPLAY_NAME}: Release below minimum sequence (${verdict.sequence} < ${verdict.effectiveFloor})`,
+        });
+        return;
+      }
+      case "permission-missing": {
+        await api.action.setIcon({ tabId, path: iconPaths("amber") });
+        await api.action.setBadgeText({ tabId, text: "PERM" });
+        await api.action.setBadgeBackgroundColor({ tabId, color: "#B85C00" });
+        await api.action.setTitle({
+          tabId,
+          title: PERMISSION_MISSING_TITLE,
         });
         return;
       }
