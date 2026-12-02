@@ -132,10 +132,10 @@ function createFakeApiForSettings(options: {
 }) {
   const localData: Record<string, unknown> = { ...options.initialLocalData };
   const grantedPatterns = new Set<string>([
-    "https://drive.zentri.me/*",
-    "https://mail.zentri.me/*",
-    "https://messages.zentri.me/*",
-    "https://notes.zentri.me/*",
+    "https://drive.krotri.app/*",
+    "https://mail.krotri.app/*",
+    "https://messages.krotri.app/*",
+    "https://notes.krotri.app/*",
     ...options.grantedOrigins.map((o) => originToMatchPattern(o) ?? o),
   ]);
   const dnrRules: DnrRule[] = [];
@@ -397,7 +397,7 @@ test("settings renders and runs Remove for saved user enrollment when permission
     assert.deepEqual(grantedManagedRow.children[5]?.findButtons() ?? [], []);
 
     // 6. Built-in enrollment: never shows Remove.
-    const builtinRow = getRowByOrigin(tbody, "https://drive.zentri.me");
+    const builtinRow = getRowByOrigin(tbody, "https://drive.krotri.app");
     assert.ok(builtinRow);
     assert.equal(
       (builtinRow.children[5]?.findButtons() ?? []).some((b) => b.textContent === "Remove"),

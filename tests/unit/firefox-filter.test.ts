@@ -29,7 +29,7 @@ test("Firefox response verifier allows exact SHA-384 matches and stubs tampered 
   // 1. Exact HTML match (including / -> /index.html mapping).
   const okHtml = await verifyFirefoxResponseBody({
     resourceType: "main_frame",
-    rawUrl: "https://drive.zentri.me/",
+    rawUrl: "https://drive.krotri.app/",
     bodyBytes: goodHtml,
     acceptedManifests: [manifest],
   });
@@ -38,7 +38,7 @@ test("Firefox response verifier allows exact SHA-384 matches and stubs tampered 
   // 2. Exact JS and CSS match.
   const okJs = await verifyFirefoxResponseBody({
     resourceType: "script",
-    rawUrl: "https://drive.zentri.me/assets/index-3f9a.js?v=1",
+    rawUrl: "https://drive.krotri.app/assets/index-3f9a.js?v=1",
     bodyBytes: goodScript,
     acceptedManifests: [manifest],
   });
@@ -46,7 +46,7 @@ test("Firefox response verifier allows exact SHA-384 matches and stubs tampered 
 
   const okCss = await verifyFirefoxResponseBody({
     resourceType: "stylesheet",
-    rawUrl: "https://drive.zentri.me/assets/index-77d0.css",
+    rawUrl: "https://drive.krotri.app/assets/index-77d0.css",
     bodyBytes: goodCss,
     acceptedManifests: [manifest],
   });
@@ -55,7 +55,7 @@ test("Firefox response verifier allows exact SHA-384 matches and stubs tampered 
   // 3. Tampered script bytes -> hash-mismatch + stub.
   const badJs = await verifyFirefoxResponseBody({
     resourceType: "script",
-    rawUrl: "https://drive.zentri.me/assets/index-3f9a.js",
+    rawUrl: "https://drive.krotri.app/assets/index-3f9a.js",
     bodyBytes: utf8ToBytes("stealKeys();"),
     acceptedManifests: [manifest],
   });
@@ -70,7 +70,7 @@ test("Firefox response verifier allows exact SHA-384 matches and stubs tampered 
   // 4. Tampered HTML document -> hash-mismatch + blocked HTML stub.
   const badHtml = await verifyFirefoxResponseBody({
     resourceType: "main_frame",
-    rawUrl: "https://drive.zentri.me/index.html",
+    rawUrl: "https://drive.krotri.app/index.html",
     bodyBytes: utf8ToBytes("<html><body>phishing</body></html>"),
     acceptedManifests: [manifest],
   });
@@ -82,7 +82,7 @@ test("Firefox response verifier allows exact SHA-384 matches and stubs tampered 
   // 5. Unlisted script path -> unlisted-path + stub.
   const unlisted = await verifyFirefoxResponseBody({
     resourceType: "script",
-    rawUrl: "https://drive.zentri.me/assets/injected.js",
+    rawUrl: "https://drive.krotri.app/assets/injected.js",
     bodyBytes: goodScript,
     acceptedManifests: [manifest],
   });
@@ -92,12 +92,12 @@ test("Firefox response verifier allows exact SHA-384 matches and stubs tampered 
   }
 
   // 6. Workers and wasm are classified & handled strictly.
-  assert.equal(classifyResourceType("xmlhttprequest", "https://drive.zentri.me/a.wasm"), "wasm");
-  assert.equal(classifyResourceType("worker", "https://drive.zentri.me/sw.js"), "worker");
+  assert.equal(classifyResourceType("xmlhttprequest", "https://drive.krotri.app/a.wasm"), "wasm");
+  assert.equal(classifyResourceType("worker", "https://drive.krotri.app/sw.js"), "worker");
 
   const blockedWorker = await verifyFirefoxResponseBody({
     resourceType: "worker",
-    rawUrl: "https://drive.zentri.me/sw.js",
+    rawUrl: "https://drive.krotri.app/sw.js",
     bodyBytes: goodScript,
     acceptedManifests: [manifest],
   });
@@ -106,7 +106,7 @@ test("Firefox response verifier allows exact SHA-384 matches and stubs tampered 
   // 7. No verified manifest -> fail closed (missing-manifest).
   const noManifest = await verifyFirefoxResponseBody({
     resourceType: "main_frame",
-    rawUrl: "https://drive.zentri.me/",
+    rawUrl: "https://drive.krotri.app/",
     bodyBytes: goodHtml,
     acceptedManifests: [],
   });

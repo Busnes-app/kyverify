@@ -2,7 +2,7 @@
  * Pinned trust anchors and endpoints for Krotri Verify (KyVerify).
  *
  * IMPORTANT: No private keys exist in this repository. Production release
- * signing public keys, Sigsum log/witness public keys, and reports.zentri.me
+ * signing public keys, Sigsum log/witness public keys, and reports.krotri.app
  * HPKE public keys + SPKI hashes are populated by the owner at release time
  * from offline key ceremonies. Until populated, verification fails closed
  * (empty pin sets verify nothing).
@@ -13,7 +13,7 @@
 
 import type { TrustAnchors } from "../core/manifest.js";
 
-export const ZENTRI_REPORT_ENDPOINT = "https://reports.zentri.me/v1/report";
+export const ZENTRI_REPORT_ENDPOINT = "https://reports.krotri.app/v1/report";
 
 export const RELEASE_FEED_BASE_URL =
   "https://raw.githubusercontent.com/Busnes-app/kyverify-releases/main/releases";

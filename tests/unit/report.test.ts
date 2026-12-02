@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { sendEnterpriseReport, sendOptInZentriReport } from "../../src/background/reporting.js";
-import type { ReportEndpointPins } from "../../src/config/pins.js";
+import { DEFAULT_REPORT_ENDPOINT_PINS, type ReportEndpointPins } from "../../src/config/pins.js";
 import { base64ToBytes, bytesToBase64, bytesToUtf8, utf8ToBytes } from "../../src/core/bytes.js";
 import { deriveX25519KeyPair, hpkeOpenBase, REPORT_HPKE_INFO } from "../../src/core/hpke.js";
 import { EMPTY_MANAGED_CONFIG, parseManagedConfig } from "../../src/core/managed-config.js";
@@ -16,7 +16,7 @@ import {
 function makeRecord(overrides?: Partial<LocalMismatchRecord>): LocalMismatchRecord {
   return {
     id: "local-id-1",
-    origin: "https://drive.zentri.me",
+    origin: "https://drive.krotri.app",
     app: "kydrive-web",
     channel: "stable",
     releaseVersion: "2026.12.1",
@@ -24,7 +24,7 @@ function makeRecord(overrides?: Partial<LocalMismatchRecord>): LocalMismatchReco
     kind: "hash-mismatch",
     resources: [
       {
-        path: "https://drive.zentri.me/assets/index-3f9a.js?session=secret-token#guestKey=private",
+        path: "https://drive.krotri.app/assets/index-3f9a.js?session=secret-token#guestKey=private",
         expected: "sha384-expected",
         observed: "sha384-observed",
       },
@@ -40,7 +40,7 @@ function makeRecord(overrides?: Partial<LocalMismatchRecord>): LocalMismatchReco
 
 test("sanitizeResourcePath strips query strings (tokens) and fragments (guest keys)", () => {
   assert.equal(
-    sanitizeResourcePath("https://drive.zentri.me/assets/app.js?token=abc#key=xyz"),
+    sanitizeResourcePath("https://drive.krotri.app/assets/app.js?token=abc#key=xyz"),
     "/assets/app.js",
   );
   assert.equal(sanitizeResourcePath("/vault/open?user=alice#secretKey"), "/vault/open");
@@ -119,7 +119,7 @@ test("Krotri report eligibility enforces official release rule and managed zentr
 
   // Missing manifest offered on built-in hosted Krotri origin, NOT on self-hosted.
   const missingHosted = makeRecord({
-    origin: "https://drive.zentri.me",
+    origin: "https://drive.krotri.app",
     kind: "missing-manifest",
     officialKyRelease: false,
     sequence: null,
@@ -148,10 +148,24 @@ test("Krotri report eligibility enforces official release rule and managed zentr
   );
 });
 
+test("an unprovisioned hosted reports endpoint sends nothing even after opt-in", async () => {
+  assert.deepEqual(await sendOptInZentriReport({
+    record: makeRecord(),
+    managedConfig: EMPTY_MANAGED_CONFIG,
+    highestSeenSequence: 42,
+    rateHistory: [],
+    pins: DEFAULT_REPORT_ENDPOINT_PINS,
+    kyverifyVersion: "0.1.0",
+    browserName: "firefox",
+    browserVersion: "151.0",
+    fetchFn: async () => assert.fail("must not contact the endpoint before provisioning"),
+  }), { status: "blocked", reason: "report-public-key-unprovisioned" });
+});
+
 test("sendOptInZentriReport seals with HPKE, enforces 1/origin-release and 5/day rate limits, and checks SPKI pin", async () => {
   const kp = await deriveX25519KeyPair(new Uint8Array(32).fill(0x2a));
   const pins: ReportEndpointPins = {
-    endpointUrl: "https://reports.zentri.me/v1/report",
+    endpointUrl: "https://reports.krotri.app/v1/report",
     primaryKey: { keyId: "test-rpt-1", publicKeyBase64: bytesToBase64(kp.publicKey) },
     backupKey: null,
     spkiSha256Pins: [],
@@ -198,7 +212,7 @@ test("sendOptInZentriReport seals with HPKE, enforces 1/origin-release and 5/day
     aad: utf8ToBytes(`kyverify-report/1:${wire.key_id}`),
   });
   const decoded = JSON.parse(bytesToUtf8(decrypted)) as { origin: string; browser: { version: string } };
-  assert.equal(decoded.origin, "https://drive.zentri.me");
+  assert.equal(decoded.origin, "https://drive.krotri.app");
   assert.equal(decoded.browser.version, "141");
 
   if (first.status !== "sent") throw new Error("unreachable");

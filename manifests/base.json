@@ -26,12 +26,12 @@
     "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src https:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none';"
   },
   "host_permissions": [
-    "https://drive.zentri.me/*",
-    "https://mail.zentri.me/*",
-    "https://messages.zentri.me/*",
-    "https://notes.zentri.me/*",
+    "https://drive.krotri.app/*",
+    "https://mail.krotri.app/*",
+    "https://messages.krotri.app/*",
+    "https://notes.krotri.app/*",
     "https://raw.githubusercontent.com/Busnes-app/kyverify-releases/*",
-    "https://reports.zentri.me/*"
+    "https://reports.krotri.app/*"
   ],
   "optional_host_permissions": [
     "https://*/*"

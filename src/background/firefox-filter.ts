@@ -8,7 +8,7 @@
  *   receive full webRequest.filterResponseData SHA-384 body hashing before the
  *   page receives any bytes.
  * - Fails closed on initialization errors and oversized URLs.
- * - SPKI pin verification on Firefox for reports.zentri.me via getSecurityInfo.
+ * - SPKI pin verification on Firefox for reports.krotri.app via getSecurityInfo.
  */
 
 import {
@@ -353,7 +353,7 @@ export function installFirefoxVerifiers(params: {
   };
 
   // 1. Blocking header replacement for documents & frames on enrolled origins,
-  //    plus SPKI pin verification on Firefox for reports.zentri.me.
+  //    plus SPKI pin verification on Firefox for reports.krotri.app.
   wr.onHeadersReceived.addListener(
     (details: WebRequestDetails) => {
       if (

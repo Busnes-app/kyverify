@@ -24,7 +24,7 @@ test("boundary rejects sub-frames, wrong origin, wrong sender.id, unverified/red
     { tabId: 7, documentId: "doc-1" },
     {
       kind: "verified",
-      origin: "https://drive.zentri.me",
+      origin: "https://drive.krotri.app",
       app: "kydrive-web",
       version: "2026.12.1",
       channel: "stable",
@@ -38,7 +38,7 @@ test("boundary rejects sub-frames, wrong origin, wrong sender.id, unverified/red
   const validSender = {
     extensionId: "ext-abc",
     senderId: "ext-abc",
-    senderOrigin: "https://drive.zentri.me",
+    senderOrigin: "https://drive.krotri.app",
     frameId: 0,
     tabId: 7,
     documentId: "doc-1",
@@ -93,7 +93,7 @@ test("boundary rejects sub-frames, wrong origin, wrong sender.id, unverified/red
   // New navigation resets verdict -> old documentId and new unknown documentId are BOTH refused.
   verdicts.resetForNavigation(
     { tabId: 7, documentId: "doc-2" },
-    "https://drive.zentri.me",
+    "https://drive.krotri.app",
     "kydrive-web",
   );
   assert.equal(
@@ -114,7 +114,7 @@ test("boundary rejects sub-frames, wrong origin, wrong sender.id, unverified/red
     { tabId: 7, documentId: "doc-2" },
     {
       kind: "mismatch",
-      origin: "https://drive.zentri.me",
+      origin: "https://drive.krotri.app",
       app: "kydrive-web",
       mismatchKind: "csp-violation",
       recordId: "r-1",
@@ -142,8 +142,8 @@ test("window message validation rejects forged event.source, subframe, mismatche
     validatePageWindowMessageEvent({
       isTopFrame: true,
       eventSourceMatchesWindow: true,
-      eventOrigin: "https://drive.zentri.me",
-      locationOrigin: "https://drive.zentri.me",
+      eventOrigin: "https://drive.krotri.app",
+      locationOrigin: "https://drive.krotri.app",
       data: goodHello,
     }),
   );
@@ -153,8 +153,8 @@ test("window message validation rejects forged event.source, subframe, mismatche
     validatePageWindowMessageEvent({
       isTopFrame: true,
       eventSourceMatchesWindow: false,
-      eventOrigin: "https://drive.zentri.me",
-      locationOrigin: "https://drive.zentri.me",
+      eventOrigin: "https://drive.krotri.app",
+      locationOrigin: "https://drive.krotri.app",
       data: goodHello,
     }),
     null,
@@ -166,7 +166,7 @@ test("window message validation rejects forged event.source, subframe, mismatche
       isTopFrame: true,
       eventSourceMatchesWindow: true,
       eventOrigin: "https://evil.example",
-      locationOrigin: "https://drive.zentri.me",
+      locationOrigin: "https://drive.krotri.app",
       data: goodHello,
     }),
     null,
@@ -177,8 +177,8 @@ test("window message validation rejects forged event.source, subframe, mismatche
     validatePageWindowMessageEvent({
       isTopFrame: false,
       eventSourceMatchesWindow: true,
-      eventOrigin: "https://drive.zentri.me",
-      locationOrigin: "https://drive.zentri.me",
+      eventOrigin: "https://drive.krotri.app",
+      locationOrigin: "https://drive.krotri.app",
       data: goodHello,
     }),
     null,
@@ -232,7 +232,7 @@ test("permission-missing verdict revokes verified state and is refused by author
     { tabId: 9, documentId: "doc-perm" },
     {
       kind: "verified",
-      origin: "https://drive.zentri.me",
+      origin: "https://drive.krotri.app",
       app: "kydrive-web",
       version: "2026.12.1",
       channel: "stable",
@@ -244,7 +244,7 @@ test("permission-missing verdict revokes verified state and is refused by author
   );
 
   const updated = verdicts.markPermissionMissingForOrigins(
-    new Set(["https://drive.zentri.me"]),
+    new Set(["https://drive.krotri.app"]),
     "host-permission-revoked",
   );
   assert.equal(updated.length, 1);
@@ -255,7 +255,7 @@ test("permission-missing verdict revokes verified state and is refused by author
     sender: {
       extensionId: "ext-abc",
       senderId: "ext-abc",
-      senderOrigin: "https://drive.zentri.me",
+      senderOrigin: "https://drive.krotri.app",
       frameId: 0,
       tabId: 9,
       documentId: "doc-perm",
