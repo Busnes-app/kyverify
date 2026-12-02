@@ -1,5 +1,5 @@
 /**
- * Reproducible build script for Zentri.me Verify (KyVerify).
+ * Reproducible build script for Krotri Verify (KyVerify).
  *
  * Outputs:
  *   <outDir>/chrome/            unpacked Chrome MV3 extension

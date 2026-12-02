@@ -1,5 +1,5 @@
 /**
- * Zentri.me Verify (KyVerify) MV3 background controller (Chrome, Edge, desktop Firefox).
+ * Krotri Verify (KyVerify) MV3 background controller (Chrome, Edge, desktop Firefox).
  *
  * Extracted from main.ts so lifecycle, initialization serialization, Firefox
  * filter-to-commit coordination, and bounded manifest refresh are directly
@@ -1000,7 +1000,7 @@ export class KyVerifyController {
         this.enterpriseDeliveryInFlight.delete(recordId);
       }
 
-      // 2. Opt-in Zentri automatic send ONLY if eligible, preference is "always",
+      // 2. Opt-in Krotri automatic send ONLY if eligible, preference is "always",
       //    AND the live record was not declined or already dispatched while
       //    Enterprise delivery (or an earlier queued send) was in flight.
       //    Serialized through zentriSendQueue so concurrent sends never race on
@@ -1521,7 +1521,7 @@ export class KyVerifyController {
       }
     });
 
-    // Clicking a mismatch notification opens Zentri.me Verify's mismatch page.
+    // Clicking a mismatch notification opens Krotri Verify's mismatch page.
     this.api.notifications?.onClicked.addListener((notificationId) => {
       if (!notificationId.startsWith(MISMATCH_NOTIFICATION_PREFIX)) {
         return;

@@ -1,5 +1,5 @@
 /**
- * Ky web app identifiers, built-in hosted Zentri.me origins, and strict HTTPS
+ * Ky web app identifiers, built-in hosted Krotri origins, and strict HTTPS
  * origin normalization.
  */
 
@@ -35,7 +35,7 @@ export interface EnrolledOrigin {
 }
 
 /**
- * Built-in origins for the hosted Zentri.me service (spec §1, §4).
+ * Built-in origins for the hosted Krotri service (spec §1, §4).
  * The suite name appears in user-facing "not verified" copy only on these origins,
  * and steward operations are refused on all of them (spec §6).
  */

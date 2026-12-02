@@ -195,7 +195,7 @@ async function initMismatchPage(): Promise<void> {
     startPolling();
   }
 
-  // Opt-in Zentri security report prompt (ONLY when eligible and not disabled by managed config).
+  // Opt-in Krotri security report prompt (ONLY when eligible and not disabled by managed config).
   const zentriCard = document.getElementById("zentri-report-card");
   const zentriHeading = document.getElementById("zentri-heading");
   const zentriBody = document.getElementById("zentri-body");

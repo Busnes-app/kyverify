@@ -95,7 +95,7 @@ export interface TrustAnchors {
   readonly releasePublicKeysBase64: readonly string[];
   /** Signature threshold required over release manifests (1 at launch, 2 later). */
   readonly releaseSignatureThreshold: number;
-  /** Whether these trust anchors are official Ky release keys (governs Zentri report eligibility). */
+  /** Whether these trust anchors are official Ky release keys (governs Krotri report eligibility). */
   readonly isOfficialKyTrustAnchor: boolean;
   /** Sigsum log and witness pins. */
   readonly sigsum: SigsumTrustPolicy;

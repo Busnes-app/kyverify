@@ -2,7 +2,7 @@
   "name": "kyverify",
   "version": "0.1.0",
   "private": true,
-  "description": "Zentri.me Verify (KyVerify) — browser extension verifying Ky web app releases against signed, Sigsum-logged manifests",
+  "description": "Krotri Verify (KyVerify) — browser extension verifying Ky web app releases against signed, Sigsum-logged manifests",
   "license": "MIT",
   "type": "module",
   "engines": {

@@ -4,7 +4,7 @@
  *   KDF:  HKDF-SHA256                (0x0001)
  *   AEAD: AES-256-GCM                (0x0002)
  *
- * Used to seal opt-in Zentri mismatch reports to the pinned report public key
+ * Used to seal opt-in Krotri mismatch reports to the pinned report public key
  * (spec §3, "TLS, and a pin in KyVerify").
  *
  * Uses @noble/curves X25519 and Web Crypto HMAC-SHA256 + AES-256-GCM.

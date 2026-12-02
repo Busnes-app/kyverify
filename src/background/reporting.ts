@@ -1,7 +1,7 @@
 /**
  * Mismatch report delivery (background context only, NEVER through the page):
  * 1. Enterprise managed report_endpoint (HTTPS only, automatic when configured).
- * 2. Opt-in Zentri security report to https://reports.zentri.me (HPKE-sealed to
+ * 2. Opt-in Krotri security report to https://reports.zentri.me (HPKE-sealed to
  *    pinned primary/backup public key, minimal §3 payload, rate-limited, reads
  *    only HTTP status code, zero signal back to the page).
  */

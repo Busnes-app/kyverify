@@ -1,14 +1,14 @@
 # KyVerify
 
-Shipped as **Zentri.me Verify**. KyVerify is the repo and technical name.
+Shipped as **Krotri Verify**. KyVerify is the repo and technical name.
 
-KyVerify is a browser extension for Chrome, desktop Firefox, and Edge. It verifies any Ky install, the hosted Zentri.me service and self-hosted installs alike. It does three things:
+KyVerify is a browser extension for Chrome, desktop Firefox, and Edge. It verifies any Ky install, the hosted Krotri service and self-hosted installs alike. It does three things:
 
 - It checks that the page code served by the KyDrive, KyPost, KyMessages, and KyNotes web apps matches a signed, publicly logged release (Phase 1, implemented here).
 - It carries the end-to-end encryption those web apps use, and keeps keys away from server pages (later phase).
 - On Enterprise installs, it makes and uses the Key Steward key, and signs the "require KyVerify" policy (later phase).
 
-On Chrome and Edge, Zentri.me Verify checks scripts, but not HTML and CSS. Desktop Firefox checks HTML, CSS, scripts, fonts, and wasm. Firefox for Android is not supported.
+On Chrome and Edge, Krotri Verify checks scripts, but not HTML and CSS. Desktop Firefox checks HTML, CSS, scripts, fonts, and wasm. Firefox for Android is not supported.
 
 ## Development and verification
 

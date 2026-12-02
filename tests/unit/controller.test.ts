@@ -1839,7 +1839,7 @@ test("respond-zentri-report merges into live record so concurrent enterpriseSent
   await enterpriseStarted;
   assert.ok(notifiedRecordId);
 
-  // User starts sending the Zentri report BEFORE enterprise delivery completes
+  // User starts sending the Krotri report BEFORE enterprise delivery completes
   // (captures initial record with enterpriseSent=false).
   const zentriPromise = controller.handleMessage(
     {
@@ -1856,7 +1856,7 @@ test("respond-zentri-report merges into live record so concurrent enterpriseSent
   releaseEnterprise();
   await mismatchPromise;
 
-  // Now Zentri report finishes SECOND -> MUST preserve enterpriseSent=true AND set zentriStatus="sent"!
+  // Now Krotri report finishes SECOND -> MUST preserve enterpriseSent=true AND set zentriStatus="sent"!
   releaseZentri();
   await zentriPromise;
 
@@ -1868,7 +1868,7 @@ test("respond-zentri-report merges into live record so concurrent enterpriseSent
   assert.equal(after.record?.zentriStatus, "sent");
 });
 
-test("user Zentri report choice made during slow enterprise delivery is preserved when delivery completes", async () => {
+test("user Krotri report choice made during slow enterprise delivery is preserved when delivery completes", async () => {
   const fx = await makeTestTrustFixture();
   const env = await signTestReleaseEnvelope({
     manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
@@ -1935,7 +1935,7 @@ test("user Zentri report choice made during slow enterprise delivery is preserve
   await enterpriseStarted;
   assert.ok(notifiedRecordId);
 
-  // User declines Zentri report WHILE enterprise delivery is still pending!
+  // User declines Krotri report WHILE enterprise delivery is still pending!
   await controller.handleMessage(
     {
       type: "kyverify:ui:respond-zentri-report",
@@ -2225,7 +2225,7 @@ test("serialized DNR sync publishes metadata strictly from the installed snapsho
   assert.equal(corpCsp, LOCKDOWN_CSP);
 });
 
-test("declining a report during pending enterprise delivery cancels automatic Zentri send under preference=always", async () => {
+test("declining a report during pending enterprise delivery cancels automatic Krotri send under preference=always", async () => {
   const fx = await makeTestTrustFixture();
   const env = await signTestReleaseEnvelope({
     manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
@@ -2338,11 +2338,11 @@ test("declining a report during pending enterprise delivery cancels automatic Ze
   assert.equal(decline1.ok, true);
   assert.equal(decline1.status, "declined");
 
-  // Resume Enterprise delivery -> automatic Zentri send MUST NOT happen!
+  // Resume Enterprise delivery -> automatic Krotri send MUST NOT happen!
   releaseEnterprise1();
   await mismatch1;
 
-  assert.equal(zentriRequests, 0, "declined report must NEVER be sent to Zentri");
+  assert.equal(zentriRequests, 0, "declined report must NEVER be sent to Krotri");
   const rec1 = (await controller.handleMessage(
     { type: "kyverify:ui:get-mismatch", id: id1 },
     { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
@@ -2350,7 +2350,7 @@ test("declining a report during pending enterprise delivery cancels automatic Ze
   assert.equal(rec1.record?.enterpriseSent, true);
   assert.equal(rec1.record?.zentriStatus, "declined");
 
-  // Case 2: If automatic Zentri dispatch is ALREADY in flight when decline arrives, controller MUST NOT confirm local-only!
+  // Case 2: If automatic Krotri dispatch is ALREADY in flight when decline arrives, controller MUST NOT confirm local-only!
   const mismatch2 = controller.handleMessage(
     { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/already-flying.js" },
     {
@@ -2472,7 +2472,7 @@ test("Chrome withholds verification when rollback floor and DNR advance between 
   assert.equal(hello.verified, false);
 });
 
-test("concurrent Zentri report sends serialize rate-limit checks and history updates", async () => {
+test("concurrent Krotri report sends serialize rate-limit checks and history updates", async () => {
   const fx = await makeTestTrustFixture();
   const env = await signTestReleaseEnvelope({
     manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
@@ -3078,7 +3078,7 @@ test("unsuccessful manifest refreshes obey bounded retry cooldown while allowing
   assert.ok(fetchCount > afterForcedFetches);
 });
 
-test("get-mismatch reports zentriPending=true after enterprise delivery finishes until queued Zentri send completes", async () => {
+test("get-mismatch reports zentriPending=true after enterprise delivery finishes until queued Krotri send completes", async () => {
   const fx = await makeTestTrustFixture();
   const env = await signTestReleaseEnvelope({
     manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
@@ -3159,7 +3159,7 @@ test("get-mismatch reports zentriPending=true after enterprise delivery finishes
   await zentriStarted;
   assert.ok(notifiedId);
 
-  // Enterprise delivery has already finished, while Zentri send is still awaiting zentriGate!
+  // Enterprise delivery has already finished, while Krotri send is still awaiting zentriGate!
   const mid = (await controller.handleMessage(
     { type: "kyverify:ui:get-mismatch", id: notifiedId },
     { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
@@ -3744,7 +3744,7 @@ test("storage failures during mismatch save or rate-history save clean up pendin
   assert.equal(afterSaveFail.enterprisePending, false);
   assert.equal(afterSaveFail.zentriPending, false);
 
-  // 2. Manual Zentri send succeeds at the network, then saveZentriRateHistory throws -> MUST preserve "sent"!
+  // 2. Manual Krotri send succeeds at the network, then saveZentriRateHistory throws -> MUST preserve "sent"!
   failNextRateHistorySave = true;
   const sendResp = (await controller.handleMessage(
     {

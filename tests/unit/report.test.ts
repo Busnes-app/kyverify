@@ -90,7 +90,7 @@ test("buildZentriReportPayload emits ONLY exact §3 fields with zero user data o
   assert.notEqual(payload.report_id, payload2.report_id);
 });
 
-test("Zentri report eligibility enforces official release rule and managed zentri_reports=off", () => {
+test("Krotri report eligibility enforces official release rule and managed zentri_reports=off", () => {
   const official = makeRecord({ officialKyRelease: true });
   const managedOff = parseManagedConfig({ zentri_reports: "off" });
 
@@ -117,7 +117,7 @@ test("Zentri report eligibility enforces official release rule and managed zentr
     false,
   );
 
-  // Missing manifest offered on built-in hosted Zentri origin, NOT on self-hosted.
+  // Missing manifest offered on built-in hosted Krotri origin, NOT on self-hosted.
   const missingHosted = makeRecord({
     origin: "https://drive.zentri.me",
     kind: "missing-manifest",

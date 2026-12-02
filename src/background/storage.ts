@@ -1,5 +1,5 @@
 /**
- * Typed persistent storage for Zentri.me Verify (storage.local + storage.managed).
+ * Typed persistent storage for Krotri Verify (storage.local + storage.managed).
  * All data read back from storage is validated at the boundary.
  */
 

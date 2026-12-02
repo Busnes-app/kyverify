@@ -7,10 +7,10 @@ import brand from "../../vendor/ky-ui/brand-build.json";
 
 export type BrandProductId = keyof typeof brand.products;
 
-/** The suite wordmark, e.g. "Zentri.me". */
+/** The suite wordmark, e.g. "Krotri". */
 export const SUITE_NAME: string = brand.suite;
 
-/** This extension's display name, e.g. "Zentri.me Verify". */
+/** This extension's display name, e.g. "Krotri Verify". */
 export const PRODUCT_NAME: string = brand.products.kyverify.title;
 
 export function productTitle(id: BrandProductId): string {
