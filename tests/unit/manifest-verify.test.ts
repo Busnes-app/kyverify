@@ -262,7 +262,7 @@ test("fetchAndVerifyReleasesForOrigin raises floor from feed so app server canno
 
   const res = await fetchAndVerifyReleasesForOrigin({
     enrolled: {
-      origin: "https://drive.zentri.me",
+      origin: "https://drive.krotri.app",
       app: "kydrive-web",
       channel: "stable",
       source: "builtin",
@@ -305,7 +305,7 @@ test("fetchAndVerifyReleasesForOrigin cancels oversized streaming manifest respo
 
   const res = await fetchAndVerifyReleasesForOrigin({
     enrolled: {
-      origin: "https://drive.zentri.me",
+      origin: "https://drive.krotri.app",
       app: "kydrive-web",
       channel: "stable",
       source: "builtin",

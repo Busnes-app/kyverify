@@ -5,6 +5,8 @@ import test from "node:test";
 import { fillBrand } from "../../scripts/build.mjs";
 import { compareStoreZipBuffers } from "../../scripts/compare-store-package.mjs";
 import { createDeterministicZip, readZipEntries } from "../../scripts/zip.mjs";
+import { BUILTIN_HOSTED_ORIGINS } from "../../src/config/origins.js";
+import { DEFAULT_REPORT_ENDPOINT_PINS } from "../../src/config/pins.js";
 
 const ROOT = path.resolve(process.cwd());
 const BRAND = JSON.parse(
@@ -50,13 +52,16 @@ test("built Chrome, Edge, and Firefox manifests satisfy all spec security constr
     assert.equal(hosts.includes("<all_urls>"), false);
     assert.equal(hosts.includes("https://*/*"), false);
     assert.deepEqual(hosts, [
-      "https://drive.zentri.me/*",
-      "https://mail.zentri.me/*",
-      "https://messages.zentri.me/*",
-      "https://notes.zentri.me/*",
+      "https://drive.krotri.app/*",
+      "https://mail.krotri.app/*",
+      "https://messages.krotri.app/*",
+      "https://notes.krotri.app/*",
       "https://raw.githubusercontent.com/Busnes-app/kyverify-releases/*",
-      "https://reports.zentri.me/*",
+      "https://reports.krotri.app/*",
     ]);
+    assert.deepEqual(hosts.slice(0, 4), BUILTIN_HOSTED_ORIGINS.map(({ origin }) => `${origin}/*`));
+    assert.equal(DEFAULT_REPORT_ENDPOINT_PINS.endpointUrl, "https://reports.krotri.app/v1/report");
+    assert.ok(hosts.includes(`${new URL(DEFAULT_REPORT_ENDPOINT_PINS.endpointUrl).origin}/*`));
 
     // Optional host permissions allow narrow per-origin runtime HTTPS grants on Chrome, Edge, and Firefox 128+ MV3,
     // without requesting <all_urls>.

@@ -350,7 +350,7 @@ change in KyVerify's settings: Ask each time (the default), Always send, or Neve
 {
   "type": "kyverify-report/1",
   "report_id": "<128 random bits, base64url>",
-  "origin": "https://drive.zentri.me",
+  "origin": "https://drive.krotri.app",
   "app": "kydrive-web",
   "channel": "stable",
   "sequence": 42,
@@ -378,7 +378,7 @@ change in KyVerify's settings: Ask each time (the default), Always send, or Neve
 - `report_id` is fresh for every report, so two reports from one browser can't be linked by
   it. Zentri uses it only to deduplicate retries.
 
-**The endpoint is separate from every app server:** `https://reports.zentri.me`, pinned in the
+**The endpoint is separate from every app server:** `https://reports.krotri.app`, pinned in the
 KyVerify package.
 
 - Why: a hostile app server is one of the parties being checked. If reports went to the app
@@ -890,7 +890,7 @@ Residual risks, accepted by the owner on 29 Nov:
    pane switches, the device kind in each app's device record, and the wrap refusals in
    KyVerify and each native app.
 7. **The steward page and access**, per the steward spec's build plan step 1.
-8. **The report endpoint** (`reports.zentri.me`): its own hosts and deploy credentials, the
+8. **The report endpoint** (`reports.krotri.app`): its own hosts and deploy credentials, the
    HPKE report key and its backup, the release check, rate limits and 90-day retention.
 9. **Distribution:** reproducible packaging, the store-watch job, and listings. The owner creates
    the store accounts.

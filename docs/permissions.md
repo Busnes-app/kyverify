@@ -26,17 +26,21 @@ Every permission and host pattern in `manifests/base.json`, `manifests/chrome.js
 
 ## Host permissions
 
-The table describes the built-in grants in the current package. The product names have changed; the hosted origins and report endpoint still need a coordinated domain cutover.
+The table describes the built-in grants in the package. The Krotri hosted grants replace the old grants rather than adding a second set. Before distributing this build, coordinate the app hostname cutover with signed releases for the new origins.
 
 | Host pattern | Type | Browsers | Justification |
 | --- | --- | --- | --- |
-| `https://drive.zentri.me/*` | Required (`host_permissions`) | Chrome, Edge, Firefox | Built-in hosted Krotri Drive web origin. |
-| `https://mail.zentri.me/*` | Required (`host_permissions`) | Chrome, Edge, Firefox | Built-in hosted Krotri Mail web origin. |
-| `https://messages.zentri.me/*` | Required (`host_permissions`) | Chrome, Edge, Firefox | Built-in hosted Krotri Chat web origin. |
-| `https://notes.zentri.me/*` | Required (`host_permissions`) | Chrome, Edge, Firefox | Built-in hosted Krotri Notes web origin. |
+| `https://drive.krotri.app/*` | Required (`host_permissions`) | Chrome, Edge, Firefox | Built-in hosted Krotri Drive web origin. |
+| `https://mail.krotri.app/*` | Required (`host_permissions`) | Chrome, Edge, Firefox | Built-in hosted Krotri Mail web origin. |
+| `https://messages.krotri.app/*` | Required (`host_permissions`) | Chrome, Edge, Firefox | Built-in hosted Krotri Chat web origin. |
+| `https://notes.krotri.app/*` | Required (`host_permissions`) | Chrome, Edge, Firefox | Built-in hosted Krotri Notes web origin. |
 | `https://raw.githubusercontent.com/Busnes-app/kyverify-releases/*` | Required (`host_permissions`) | Chrome, Edge, Firefox | Public release-manifest feed separate from the app servers (transport untrusted; every envelope is verified by hybridsig + Sigsum). |
-| `https://reports.zentri.me/*` | Required (`host_permissions`) | Chrome, Edge, Firefox | Dedicated report endpoint for opt-in, HPKE-sealed mismatch reports (off by default; sends only when the user explicitly opts in). |
+| `https://reports.krotri.app/*` | Required (`host_permissions`) | Chrome, Edge, Firefox | Dedicated report endpoint for opt-in, HPKE-sealed mismatch reports (off by default; sends only when the user explicitly opts in). |
 | `https://*/*` | Optional (`optional_host_permissions`) | Chrome, Edge, Firefox (128+ MV3) | Declares eligibility to request runtime host access for user-chosen or managed self-hosted HTTPS origins. Never granted on install and never requested as a wildcard. |
+
+## Owner step: provision the reporting pins
+
+Before enabling hosted reporting, verify the production `reports.krotri.app` TLS public key against the owner's offline provisioning record. Add its base64 SHA-256 SPKI digest and the independently provisioned primary and backup HPKE public keys to `src/config/pins.ts` together. Verify the resulting package against the deployed endpoint, including Firefox's SPKI check. Do not reuse the old hostname's digest or take the pin from an unauthenticated network response. Until the owner provisions the keys, hosted reporting sends nothing; local and managed enterprise reporting are unchanged.
 
 ## Optional host permission discipline and lifecycle
 

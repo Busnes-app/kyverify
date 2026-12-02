@@ -2,7 +2,7 @@
  * TEST-ONLY cryptographic fixtures and helpers.
  *
  * NEVER use any key or seed from this file for production releases, Sigsum logs,
- * or reports.zentri.me. Production keys are held offline by the owner.
+ * or reports.krotri.app. Production keys are held offline by the owner.
  */
 
 import { ed25519 } from "@noble/curves/ed25519.js";

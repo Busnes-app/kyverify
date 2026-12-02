@@ -51,7 +51,7 @@ export interface LocalMismatchRecord {
 }
 
 /**
- * Exact minimal payload sent to https://reports.zentri.me when the user opts in (spec §3).
+ * Exact minimal payload sent to https://reports.krotri.app when the user opts in (spec §3).
  * Left out by construction: user ID, account, org, device, cookies, tokens,
  * page content, file names beyond URL path, time of day, and stable install ID.
  */

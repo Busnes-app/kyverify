@@ -17,7 +17,7 @@
 ## Local Contracts
 
 - Display names (**Krotri Verify**, the suite and the app names) come from ky-ui's generated `vendor/ky-ui/brand-build.json`: `src/config/brand.ts` in code, `{{suite}}`, `{{<product>}}` and `{{<product>.short}}` tokens in `manifests/` and `src/ui/*.html` (filled by `scripts/build.mjs`). Never hand-code a name. To rename, change ky-ui, run `npm run sync:ky-ui -- /path/to/ky-ui`, and rebuild. Repo, package, code, storage and managed-policy identifiers stay `kyverify`/`zentri_*`.
-- Never commit or generate production release-signing keys, Sigsum log keys, or `reports.zentri.me` private keys. Production public pins in `src/config/pins.ts` are populated by the owner at release time; automated tests use explicitly marked test-only keys in `tests/fixtures/test-keys.ts`.
+- Never commit or generate production release-signing keys, Sigsum log keys, or `reports.krotri.app` private keys. Production public pins in `src/config/pins.ts` are populated by the owner at release time; automated tests use explicitly marked test-only keys in `tests/fixtures/test-keys.ts`.
 - Extension manifests must declare no `web_accessible_resources`, no `externally_connectable`, no `gecko_android`, and a strict `extension_pages` CSP with no `unsafe-inline`, `unsafe-eval`, or remote code.
 - Any new browser permission or host permission requires owner approval and must be documented in `docs/permissions.md`.
 - Managed configuration keys must match `docs/specs/2026-11-29-kyverify-design.md` §5 and `manifests/managed_schema.json`; `zentri_reports` may only disable Krotri reporting (`"off"`) and never force it on.

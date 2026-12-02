@@ -41,25 +41,25 @@ export interface EnrolledOrigin {
  */
 export const BUILTIN_HOSTED_ORIGINS: readonly EnrolledOrigin[] = [
   {
-    origin: "https://drive.zentri.me",
+    origin: "https://drive.krotri.app",
     app: "kydrive-web",
     channel: "stable",
     source: "builtin",
   },
   {
-    origin: "https://mail.zentri.me",
+    origin: "https://mail.krotri.app",
     app: "kypost-web",
     channel: "stable",
     source: "builtin",
   },
   {
-    origin: "https://messages.zentri.me",
+    origin: "https://messages.krotri.app",
     app: "kymessages-web",
     channel: "stable",
     source: "builtin",
   },
   {
-    origin: "https://notes.zentri.me",
+    origin: "https://notes.krotri.app",
     app: "kynotes-web",
     channel: "stable",
     source: "builtin",

@@ -43,14 +43,14 @@ function createFakeExtensionApi(options: {
   const badgeByTab = new Map<number, string>();
   const titleByTab = new Map<number, string>();
   const grantedPatterns = new Set<string>([
-    "https://drive.zentri.me/*",
-    "https://mail.zentri.me/*",
-    "https://messages.zentri.me/*",
-    "https://notes.zentri.me/*",
+    "https://drive.krotri.app/*",
+    "https://mail.krotri.app/*",
+    "https://messages.krotri.app/*",
+    "https://notes.krotri.app/*",
     ...(options.grantedOrigins ?? []).map((o) => originToMatchPattern(o) ?? o),
   ]);
   const strictPermissions = options.grantedOrigins !== undefined;
-  let activeTab = options.activeTab ?? { id: 1, url: "https://drive.zentri.me/" };
+  let activeTab = options.activeTab ?? { id: 1, url: "https://drive.krotri.app/" };
   let dnrUpdates = 0;
   let onMessageListener:
     | ((
@@ -422,7 +422,7 @@ test("Firefox filterResponseData verdict survives webNavigation.onCommitted and 
   // 1. Firefox main_frame request arrives and buffers verified HTML bytes.
   fake.triggerBeforeRequest({
     requestId: "req-100",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 1,
     frameId: 0,
     type: "main_frame",
@@ -439,7 +439,7 @@ test("Firefox filterResponseData verdict survives webNavigation.onCommitted and 
   await controller.handleMainFrameCommit({
     tabId: 1,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
   });
 
   // 3. Content script hello MUST succeed and return verified status!
@@ -447,10 +447,10 @@ test("Firefox filterResponseData verdict survives webNavigation.onCommitted and 
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
-      tab: { id: 1, url: "https://drive.zentri.me/" },
+      tab: { id: 1, url: "https://drive.krotri.app/" },
     },
   )) as { readonly ok: boolean; readonly verified: boolean; readonly status?: { readonly version: string } };
 
@@ -461,7 +461,7 @@ test("Firefox filterResponseData verdict survives webNavigation.onCommitted and 
   // 4. Next navigation starts: previous verdict MUST immediately reset to unknown!
   fake.triggerBeforeRequest({
     requestId: "req-101",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 1,
     frameId: 0,
     type: "main_frame",
@@ -470,10 +470,10 @@ test("Firefox filterResponseData verdict survives webNavigation.onCommitted and 
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
-      tab: { id: 1, url: "https://drive.zentri.me/" },
+      tab: { id: 1, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(staleHello.verified, false);
@@ -532,7 +532,7 @@ test("bounded manifest refresh picks up newly deployed release after TTL and syn
   await navigateChrome(fake, controller, {
     tabId: 1,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     documentId: "doc-v1",
   });
   assert.equal(fetchCount, initialFetches);
@@ -543,7 +543,7 @@ test("bounded manifest refresh picks up newly deployed release after TTL and syn
   await navigateChrome(fake, controller, {
     tabId: 1,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     documentId: "doc-v2",
   });
 
@@ -556,11 +556,11 @@ test("bounded manifest refresh picks up newly deployed release after TTL and syn
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-v2",
-      tab: { id: 1, url: "https://drive.zentri.me/" },
+      tab: { id: 1, url: "https://drive.krotri.app/" },
     },
   )) as { readonly ok: boolean; readonly verified: boolean; readonly status?: { readonly version: string } };
   assert.equal(helloTrigger.verified, true);
@@ -570,18 +570,18 @@ test("bounded manifest refresh picks up newly deployed release after TTL and syn
   await navigateChrome(fake, controller, {
     tabId: 1,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     documentId: "doc-v2-loaded",
   });
   const helloV2 = (await controller.handleMessage(
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-v2-loaded",
-      tab: { id: 1, url: "https://drive.zentri.me/" },
+      tab: { id: 1, url: "https://drive.krotri.app/" },
     },
   )) as { readonly ok: boolean; readonly verified: boolean; readonly status?: { readonly version: string } };
   assert.equal(helloV2.verified, true);
@@ -610,7 +610,7 @@ test("startup installs LOCKDOWN_CSP before fetches and keeps intervening navigat
   const fake = createFakeExtensionApi({
     firefox: false,
     onDnrUpdate: (rules) => {
-      const driveRule = rules.find((r) => r.condition.urlFilter === "|https://drive.zentri.me/");
+      const driveRule = rules.find((r) => r.condition.urlFilter === "|https://drive.krotri.app/");
       const csp = driveRule?.action.responseHeaders.find(
         (h) => h.header === "Content-Security-Policy",
       )?.value;
@@ -643,7 +643,7 @@ test("startup installs LOCKDOWN_CSP before fetches and keeps intervening navigat
   const earlyNav = navigateChrome(fake, controller, {
     tabId: 5,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     documentId: "doc-early",
   });
   releaseFetch();
@@ -653,11 +653,11 @@ test("startup installs LOCKDOWN_CSP before fetches and keeps intervening navigat
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-early",
-      tab: { id: 5, url: "https://drive.zentri.me/" },
+      tab: { id: 5, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(earlyHello.verified, false);
@@ -666,18 +666,18 @@ test("startup installs LOCKDOWN_CSP before fetches and keeps intervening navigat
   await navigateChrome(fake, controller, {
     tabId: 5,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     documentId: "doc-after",
   });
   const afterHello = (await controller.handleMessage(
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-after",
-      tab: { id: 5, url: "https://drive.zentri.me/" },
+      tab: { id: 5, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(afterHello.verified, true);
@@ -693,8 +693,8 @@ test("Firefox preserves CSP enforcement and stubs tampered HTML for oversized en
     witnesses: [fx.witness1, fx.witness2],
   });
 
-  const oversizedUrl = `https://drive.zentri.me/?pad=${"a".repeat(6000)}`;
-  assert.equal(extractHttpsOrigin(oversizedUrl), "https://drive.zentri.me");
+  const oversizedUrl = `https://drive.krotri.app/?pad=${"a".repeat(6000)}`;
+  assert.equal(extractHttpsOrigin(oversizedUrl), "https://drive.krotri.app");
 
   const fake = createFakeExtensionApi({ firefox: true });
   const controller = new KyVerifyController(fake.api, {
@@ -798,7 +798,7 @@ test("raising shared app/channel floor invalidates sibling origin releases, DNR 
         // Enterprise origin stays on obsolete release #40.
         return new Response(JSON.stringify(envOld), { status: 200 });
       }
-      if (url.startsWith("https://drive.zentri.me/.well-known/kyverify/")) {
+      if (url.startsWith("https://drive.krotri.app/.well-known/kyverify/")) {
         return new Response(JSON.stringify(feedServesNew ? envNew : envOld), { status: 200 });
       }
       return new Response("", { status: 404 });
@@ -828,13 +828,13 @@ test("raising shared app/channel floor invalidates sibling origin releases, DNR 
   )) as { readonly verified: boolean };
   assert.equal(beforeHello.verified, true);
 
-  // Now feed advances to release #45 (min_sequence=43); ONLY https://drive.zentri.me refreshes!
+  // Now feed advances to release #45 (min_sequence=43); ONLY https://drive.krotri.app refreshes!
   feedServesNew = true;
   clockMs += MANIFEST_REFRESH_INTERVAL_MS + 1000;
   await navigateChrome(fake, controller, {
     tabId: 1,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     documentId: "hosted-doc-2",
   });
 
@@ -1011,7 +1011,7 @@ test("mismatch recorded while manifest refresh is in flight is preserved and nev
   const commitPromise = navigateChrome(fake, controller, {
     tabId: 4,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     documentId: "doc-race",
   });
   await refreshStarted;
@@ -1020,15 +1020,15 @@ test("mismatch recorded while manifest refresh is in flight is preserved and nev
     {
       type: "kyverify:cs:csp-violation",
       directive: "script-src",
-      blockedUri: "https://drive.zentri.me/evil.js",
+      blockedUri: "https://drive.krotri.app/evil.js",
     },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-race",
-      tab: { id: 4, url: "https://drive.zentri.me/" },
+      tab: { id: 4, url: "https://drive.krotri.app/" },
     },
   );
 
@@ -1040,11 +1040,11 @@ test("mismatch recorded while manifest refresh is in flight is preserved and nev
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-race",
-      tab: { id: 4, url: "https://drive.zentri.me/" },
+      tab: { id: 4, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(hello.verified, false);
@@ -1149,14 +1149,14 @@ test("concurrent mismatch during respond-zentri-report updates the original reco
   const controller = new KyVerifyController(fake.api, {
     trustAnchors: fx.trustAnchors1of1,
     reportPins: {
-      endpointUrl: "https://reports.zentri.me/v1/report",
+      endpointUrl: "https://reports.krotri.app/v1/report",
       primaryKey: { keyId: "test-key", publicKeyBase64: bytesToBase64(reportKp.publicKey) },
       backupKey: null,
       spkiSha256Pins: [],
     },
     browserInfo: { name: "chrome", majorVersion: "141" },
     fetchFn: async (url) => {
-      if (url === "https://reports.zentri.me/v1/report") {
+      if (url === "https://reports.krotri.app/v1/report") {
         markReportStarted();
         await reportGate;
         return new Response("", { status: 202 });
@@ -1174,11 +1174,11 @@ test("concurrent mismatch during respond-zentri-report updates the original reco
     { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/a.js" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-a",
-      tab: { id: 1, url: "https://drive.zentri.me/" },
+      tab: { id: 1, url: "https://drive.krotri.app/" },
     },
   );
 
@@ -1201,11 +1201,11 @@ test("concurrent mismatch during respond-zentri-report updates the original reco
     { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/b.js" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-b",
-      tab: { id: 1, url: "https://drive.zentri.me/" },
+      tab: { id: 1, url: "https://drive.krotri.app/" },
     },
   );
 
@@ -1284,11 +1284,11 @@ test("mismatch record is persisted before notification fires so clicking mid-del
     { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/slow.js" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-notif",
-      tab: { id: 1, url: "https://drive.zentri.me/" },
+      tab: { id: 1, url: "https://drive.krotri.app/" },
     },
   );
   await enterpriseStarted;
@@ -1389,7 +1389,7 @@ test("out-of-order concurrent sibling refreshes never lower the shared floor or 
         }
         return new Response(JSON.stringify(envOld), { status: 200 });
       }
-      if (url.startsWith("https://drive.zentri.me/.well-known/kyverify/")) {
+      if (url.startsWith("https://drive.krotri.app/.well-known/kyverify/")) {
         return new Response(JSON.stringify(hostedServesNew ? envNew : envOld), { status: 200 });
       }
       if (url.includes("/releases/kydrive-web/stable.json")) {
@@ -1423,7 +1423,7 @@ test("out-of-order concurrent sibling refreshes never lower the shared floor or 
   hostedServesNew = true;
   await controller.maybeRefreshOrigin(
     {
-      origin: "https://drive.zentri.me",
+      origin: "https://drive.krotri.app",
       app: "kydrive-web",
       channel: "stable",
       source: "builtin",
@@ -1510,18 +1510,18 @@ test("retiring one of two permitted releases invalidates open and committing Chr
   await navigateChrome(fake, controller, {
     tabId: 1,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     documentId: "doc-open-40-42",
   });
   const openBefore = (await controller.handleMessage(
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-open-40-42",
-      tab: { id: 1, url: "https://drive.zentri.me/" },
+      tab: { id: 1, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(openBefore.verified, true);
@@ -1533,7 +1533,7 @@ test("retiring one of two permitted releases invalidates open and committing Chr
   await navigateChrome(fake, controller, {
     tabId: 2,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     documentId: "doc-committing-under-old-policy",
   });
 
@@ -1542,11 +1542,11 @@ test("retiring one of two permitted releases invalidates open and committing Chr
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-open-40-42",
-      tab: { id: 1, url: "https://drive.zentri.me/" },
+      tab: { id: 1, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(openAfter.verified, false);
@@ -1557,11 +1557,11 @@ test("retiring one of two permitted releases invalidates open and committing Chr
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-committing-under-old-policy",
-      tab: { id: 2, url: "https://drive.zentri.me/" },
+      tab: { id: 2, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(commitAfter.verified, false);
@@ -1570,18 +1570,18 @@ test("retiring one of two permitted releases invalidates open and committing Chr
   await navigateChrome(fake, controller, {
     tabId: 2,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     documentId: "doc-reloaded-under-42",
   });
   const reloaded = (await controller.handleMessage(
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-reloaded-under-42",
-      tab: { id: 2, url: "https://drive.zentri.me/" },
+      tab: { id: 2, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(reloaded.verified, true);
@@ -1669,7 +1669,7 @@ test("Firefox blocks obsolete response if rollback floor advances during async S
     hostedServesNew = true;
     await controller.maybeRefreshOrigin(
       {
-        origin: "https://drive.zentri.me",
+        origin: "https://drive.krotri.app",
         app: "kydrive-web",
         channel: "stable",
         source: "builtin",
@@ -1800,7 +1800,7 @@ test("respond-zentri-report merges into live record so concurrent enterpriseSent
   const controller = new KyVerifyController(apiWithNotif, {
     trustAnchors: fx.trustAnchors1of1,
     reportPins: {
-      endpointUrl: "https://reports.zentri.me/v1/report",
+      endpointUrl: "https://reports.krotri.app/v1/report",
       primaryKey: { keyId: "test-key", publicKeyBase64: bytesToBase64(reportKp.publicKey) },
       backupKey: null,
       spkiSha256Pins: [],
@@ -1812,7 +1812,7 @@ test("respond-zentri-report merges into live record so concurrent enterpriseSent
         await enterpriseGate;
         return new Response("", { status: 202 });
       }
-      if (url === "https://reports.zentri.me/v1/report") {
+      if (url === "https://reports.krotri.app/v1/report") {
         markZentriStarted();
         await zentriGate;
         return new Response("", { status: 202 });
@@ -1829,11 +1829,11 @@ test("respond-zentri-report merges into live record so concurrent enterpriseSent
     { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/z.js" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-live-merge",
-      tab: { id: 1, url: "https://drive.zentri.me/" },
+      tab: { id: 1, url: "https://drive.krotri.app/" },
     },
   );
   await enterpriseStarted;
@@ -1925,11 +1925,11 @@ test("user Krotri report choice made during slow enterprise delivery is preserve
     { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/x.js" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-choice",
-      tab: { id: 1, url: "https://drive.zentri.me/" },
+      tab: { id: 1, url: "https://drive.krotri.app/" },
     },
   );
   await enterpriseStarted;
@@ -1983,14 +1983,14 @@ test("Chrome withholds verification when response headers precede DNR initializa
   // Response headers arrive BEFORE init() / DNR initialization!
   await fake.triggerBeforeRequest({
     requestId: "req-pre-init",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 30,
     frameId: 0,
     type: "main_frame",
   });
   await fake.triggerHeadersReceived({
     requestId: "req-pre-init",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 30,
     frameId: 0,
     type: "main_frame",
@@ -2003,7 +2003,7 @@ test("Chrome withholds verification when response headers precede DNR initializa
   await controller.handleMainFrameCommit({
     tabId: 30,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     documentId: "doc-pre-init",
   });
 
@@ -2011,11 +2011,11 @@ test("Chrome withholds verification when response headers precede DNR initializa
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-pre-init",
-      tab: { id: 30, url: "https://drive.zentri.me/" },
+      tab: { id: 30, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(hello.verified, false);
@@ -2024,18 +2024,18 @@ test("Chrome withholds verification when response headers precede DNR initializa
   await controller.handleMainFrameCommit({
     tabId: 31,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     documentId: "doc-unobserved",
   });
   const unobservedHello = (await controller.handleMessage(
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-unobserved",
-      tab: { id: 31, url: "https://drive.zentri.me/" },
+      tab: { id: 31, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(unobservedHello.verified, false);
@@ -2044,18 +2044,18 @@ test("Chrome withholds verification when response headers precede DNR initializa
   await navigateChrome(fake, controller, {
     tabId: 30,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     documentId: "doc-post-init-reload",
   });
   const reloadHello = (await controller.handleMessage(
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-post-init-reload",
-      tab: { id: 30, url: "https://drive.zentri.me/" },
+      tab: { id: 30, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(reloadHello.verified, true);
@@ -2160,18 +2160,18 @@ test("serialized DNR sync publishes metadata strictly from the installed snapsho
   await dnrUpdateStarted;
   assert.equal(heldOnce, true, "updateDynamicRules should be paused mid-flight");
 
-  // While updateDynamicRules([42, 40]) is STILL pending, a navigation on drive.zentri.me loads
+  // While updateDynamicRules([42, 40]) is STILL pending, a navigation on drive.krotri.app loads
   // under the uncertain mid-update policy, AND hosted refresh advances the shared floor to 43!
   await fake.triggerBeforeRequest({
     requestId: "req-mid-dnr",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 40,
     frameId: 0,
     type: "main_frame",
   });
   await fake.triggerHeadersReceived({
     requestId: "req-mid-dnr",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 40,
     frameId: 0,
     type: "main_frame",
@@ -2180,7 +2180,7 @@ test("serialized DNR sync publishes metadata strictly from the installed snapsho
   serveNew45 = true;
   const hostedRefreshPromise = controller.maybeRefreshOrigin(
     {
-      origin: "https://drive.zentri.me",
+      origin: "https://drive.krotri.app",
       app: "kydrive-web",
       channel: "stable",
       source: "builtin",
@@ -2199,18 +2199,18 @@ test("serialized DNR sync publishes metadata strictly from the installed snapsho
   await controller.handleMainFrameCommit({
     tabId: 40,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     documentId: "doc-mid-dnr",
   });
   const midHello = (await controller.handleMessage(
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-mid-dnr",
-      tab: { id: 40, url: "https://drive.zentri.me/" },
+      tab: { id: 40, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(midHello.verified, false);
@@ -2275,7 +2275,7 @@ test("declining a report during pending enterprise delivery cancels automatic Kr
   const controller = new KyVerifyController(apiWithNotif, {
     trustAnchors: fx.trustAnchors1of1,
     reportPins: {
-      endpointUrl: "https://reports.zentri.me/v1/report",
+      endpointUrl: "https://reports.krotri.app/v1/report",
       primaryKey: { keyId: "test-key", publicKeyBase64: bytesToBase64(reportKp.publicKey) },
       backupKey: null,
       spkiSha256Pins: [],
@@ -2290,7 +2290,7 @@ test("declining a report during pending enterprise delivery cancels automatic Kr
         }
         return new Response("", { status: 202 });
       }
-      if (url === "https://reports.zentri.me/v1/report") {
+      if (url === "https://reports.krotri.app/v1/report") {
         zentriRequests += 1;
         markZentri2Started();
         await zentriGate2;
@@ -2315,11 +2315,11 @@ test("declining a report during pending enterprise delivery cancels automatic Kr
     { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/cancel-me.js" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-cancel-auto",
-      tab: { id: 1, url: "https://drive.zentri.me/" },
+      tab: { id: 1, url: "https://drive.krotri.app/" },
     },
   );
   await enterprise1Started;
@@ -2355,11 +2355,11 @@ test("declining a report during pending enterprise delivery cancels automatic Kr
     { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/already-flying.js" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-in-flight",
-      tab: { id: 1, url: "https://drive.zentri.me/" },
+      tab: { id: 1, url: "https://drive.krotri.app/" },
     },
   );
   await zentri2Started;
@@ -2426,14 +2426,14 @@ test("Chrome withholds verification when rollback floor and DNR advance between 
   // 1. Response headers are processed under old DNR policy permitting #40.
   await fake.triggerBeforeRequest({
     requestId: "req-between",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 50,
     frameId: 0,
     type: "main_frame",
   });
   await fake.triggerHeadersReceived({
     requestId: "req-between",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 50,
     frameId: 0,
     type: "main_frame",
@@ -2443,7 +2443,7 @@ test("Chrome withholds verification when rollback floor and DNR advance between 
   serveNew = true;
   await controller.maybeRefreshOrigin(
     {
-      origin: "https://drive.zentri.me",
+      origin: "https://drive.krotri.app",
       app: "kydrive-web",
       channel: "stable",
       source: "builtin",
@@ -2455,18 +2455,18 @@ test("Chrome withholds verification when rollback floor and DNR advance between 
   await controller.handleMainFrameCommit({
     tabId: 50,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     documentId: "doc-between",
   });
   const hello = (await controller.handleMessage(
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-between",
-      tab: { id: 50, url: "https://drive.zentri.me/" },
+      tab: { id: 50, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(hello.verified, false);
@@ -2496,14 +2496,14 @@ test("concurrent Krotri report sends serialize rate-limit checks and history upd
   const controller = new KyVerifyController(fake.api, {
     trustAnchors: fx.trustAnchors1of1,
     reportPins: {
-      endpointUrl: "https://reports.zentri.me/v1/report",
+      endpointUrl: "https://reports.krotri.app/v1/report",
       primaryKey: { keyId: "test-key", publicKeyBase64: bytesToBase64(reportKp.publicKey) },
       backupKey: null,
       spkiSha256Pins: [],
     },
     browserInfo: { name: "chrome", majorVersion: "141" },
     fetchFn: async (url) => {
-      if (url === "https://reports.zentri.me/v1/report") {
+      if (url === "https://reports.krotri.app/v1/report") {
         zentriRequests += 1;
         if (zentriRequests === 1) {
           markFirstSendStarted();
@@ -2529,22 +2529,22 @@ test("concurrent Krotri report sends serialize rate-limit checks and history upd
     { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/dup-1.js" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-dup-1",
-      tab: { id: 1, url: "https://drive.zentri.me/" },
+      tab: { id: 1, url: "https://drive.krotri.app/" },
     },
   );
   const p2 = controller.handleMessage(
     { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/dup-2.js" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-dup-2",
-      tab: { id: 2, url: "https://drive.zentri.me/" },
+      tab: { id: 2, url: "https://drive.krotri.app/" },
     },
   );
   await firstSendStarted;
@@ -2611,7 +2611,7 @@ test("cached envelopes per channel are strictly bounded when releases advance wi
   for (currentIdx = 1; currentIdx < envelopes.length; currentIdx += 1) {
     await controller.maybeRefreshOrigin(
       {
-        origin: "https://drive.zentri.me",
+        origin: "https://drive.krotri.app",
         app: "kydrive-web",
         channel: "stable",
         source: "builtin",
@@ -2692,7 +2692,7 @@ test("Firefox tracks every release used by a document and invalidates when a sty
   // 1. Main frame loads release-42 HTML.
   await fake.triggerBeforeRequest({
     requestId: "req-ff-html-42",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 60,
     frameId: 0,
     type: "main_frame",
@@ -2705,13 +2705,13 @@ test("Firefox tracks every release used by a document and invalidates when a sty
   await controller.handleMainFrameCommit({
     tabId: 60,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
   });
 
   // 2. Document loads release-40 stylesheet (/assets/index-77d0.css).
   await fake.triggerBeforeRequest({
     requestId: "req-ff-css-40",
-    url: "https://drive.zentri.me/assets/index-77d0.css",
+    url: "https://drive.krotri.app/assets/index-77d0.css",
     tabId: 60,
     frameId: 0,
     type: "stylesheet",
@@ -2727,10 +2727,10 @@ test("Firefox tracks every release used by a document and invalidates when a sty
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
-      tab: { id: 60, url: "https://drive.zentri.me/" },
+      tab: { id: 60, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(beforeHello.verified, true);
@@ -2739,7 +2739,7 @@ test("Firefox tracks every release used by a document and invalidates when a sty
   retired40 = true;
   await controller.maybeRefreshOrigin(
     {
-      origin: "https://drive.zentri.me",
+      origin: "https://drive.krotri.app",
       app: "kydrive-web",
       channel: "stable",
       source: "builtin",
@@ -2752,10 +2752,10 @@ test("Firefox tracks every release used by a document and invalidates when a sty
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
-      tab: { id: 60, url: "https://drive.zentri.me/" },
+      tab: { id: 60, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(afterHello.verified, false);
@@ -2789,7 +2789,7 @@ test("Firefox preserves in-flight filter documentId when onCommitted fires befor
   // 1. Main frame request starts and receives partial bytes, NOT stopped yet.
   await fake.triggerBeforeRequest({
     requestId: "req-ff-early-commit",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 61,
     frameId: 0,
     type: "main_frame",
@@ -2802,7 +2802,7 @@ test("Firefox preserves in-flight filter documentId when onCommitted fires befor
   await controller.handleMainFrameCommit({
     tabId: 61,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
   });
 
   // Still unknown while hashing hasn't completed.
@@ -2810,10 +2810,10 @@ test("Firefox preserves in-flight filter documentId when onCommitted fires befor
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
-      tab: { id: 61, url: "https://drive.zentri.me/" },
+      tab: { id: 61, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(midHello.verified, false);
@@ -2826,10 +2826,10 @@ test("Firefox preserves in-flight filter documentId when onCommitted fires befor
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
-      tab: { id: 61, url: "https://drive.zentri.me/" },
+      tab: { id: 61, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean; readonly status?: { readonly version: string } };
   assert.equal(afterHello.verified, true);
@@ -2881,7 +2881,7 @@ test("Firefox history and bfcache restores of a retired document after visiting 
   // 1. Tab 70 visits Doc A (release 40) -> verified.
   await fake.triggerBeforeRequest({
     requestId: "req-doc-a",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 70,
     frameId: 0,
     type: "main_frame",
@@ -2894,16 +2894,16 @@ test("Firefox history and bfcache restores of a retired document after visiting 
   await controller.handleMainFrameCommit({
     tabId: 70,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
   });
   const helloA = (await controller.handleMessage(
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
-      tab: { id: 70, url: "https://drive.zentri.me/" },
+      tab: { id: 70, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean; readonly documentId?: string };
   assert.equal(helloA.verified, true);
@@ -2913,7 +2913,7 @@ test("Firefox history and bfcache restores of a retired document after visiting 
   serveNew42 = true;
   await controller.maybeRefreshOrigin(
     {
-      origin: "https://drive.zentri.me",
+      origin: "https://drive.krotri.app",
       app: "kydrive-web",
       channel: "stable",
       source: "builtin",
@@ -2922,7 +2922,7 @@ test("Firefox history and bfcache restores of a retired document after visiting 
   );
   await fake.triggerBeforeRequest({
     requestId: "req-doc-b",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 70,
     frameId: 0,
     type: "main_frame",
@@ -2935,16 +2935,16 @@ test("Firefox history and bfcache restores of a retired document after visiting 
   await controller.handleMainFrameCommit({
     tabId: 70,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
   });
   const helloB = (await controller.handleMessage(
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
-      tab: { id: 70, url: "https://drive.zentri.me/" },
+      tab: { id: 70, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(helloB.verified, true);
@@ -2954,17 +2954,17 @@ test("Firefox history and bfcache restores of a retired document after visiting 
   await controller.handleMainFrameCommit({
     tabId: 70,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
   });
   assert.equal(fake.badgeByTab.get(70), "");
   const afterHistoryRestore = (await controller.handleMessage(
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
-      tab: { id: 70, url: "https://drive.zentri.me/" },
+      tab: { id: 70, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(afterHistoryRestore.verified, false);
@@ -2972,7 +2972,7 @@ test("Firefox history and bfcache restores of a retired document after visiting 
   // 3B. Re-verify Doc B on Tab 70, then simulate bfcache restore of retired Doc A (pageshow.persisted without onCommitted).
   await fake.triggerBeforeRequest({
     requestId: "req-doc-b2",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 70,
     frameId: 0,
     type: "main_frame",
@@ -2985,7 +2985,7 @@ test("Firefox history and bfcache restores of a retired document after visiting 
   await controller.handleMainFrameCommit({
     tabId: 70,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
   });
   assert.equal(fake.badgeByTab.get(70), "OK");
 
@@ -2994,10 +2994,10 @@ test("Firefox history and bfcache restores of a retired document after visiting 
     { type: "kyverify:cs:bfcache-restore", documentId: helloA.documentId },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
-      tab: { id: 70, url: "https://drive.zentri.me/" },
+      tab: { id: 70, url: "https://drive.krotri.app/" },
     },
   )) as { readonly ok: boolean; readonly verified: boolean };
   assert.equal(bfcacheResp.ok, true);
@@ -3008,10 +3008,10 @@ test("Firefox history and bfcache restores of a retired document after visiting 
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
-      tab: { id: 70, url: "https://drive.zentri.me/" },
+      tab: { id: 70, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(helloAfterBfcache.verified, false);
@@ -3028,7 +3028,7 @@ test("unsuccessful manifest refreshes obey bounded retry cooldown while allowing
     browserInfo: { name: "chrome", majorVersion: "141" },
     nowMs: () => clockMs,
     fetchFn: async (url) => {
-      if (url.includes("kydrive-web") || url.startsWith("https://drive.zentri.me/")) {
+      if (url.includes("kydrive-web") || url.startsWith("https://drive.krotri.app/")) {
         fetchCount += 1;
       }
       return new Response("", { status: 503 });
@@ -3042,7 +3042,7 @@ test("unsuccessful manifest refreshes obey bounded retry cooldown while allowing
   clockMs += 5_000;
   await controller.maybeRefreshOrigin(
     {
-      origin: "https://drive.zentri.me",
+      origin: "https://drive.krotri.app",
       app: "kydrive-web",
       channel: "stable",
       source: "builtin",
@@ -3054,7 +3054,7 @@ test("unsuccessful manifest refreshes obey bounded retry cooldown while allowing
   // Forced refresh bypasses retry cooldown.
   await controller.maybeRefreshOrigin(
     {
-      origin: "https://drive.zentri.me",
+      origin: "https://drive.krotri.app",
       app: "kydrive-web",
       channel: "stable",
       source: "builtin",
@@ -3068,7 +3068,7 @@ test("unsuccessful manifest refreshes obey bounded retry cooldown while allowing
   clockMs += MANIFEST_RETRY_INTERVAL_MS + 1000;
   await controller.maybeRefreshOrigin(
     {
-      origin: "https://drive.zentri.me",
+      origin: "https://drive.krotri.app",
       app: "kydrive-web",
       channel: "stable",
       source: "builtin",
@@ -3118,7 +3118,7 @@ test("get-mismatch reports zentriPending=true after enterprise delivery finishes
   const controller = new KyVerifyController(apiWithNotif, {
     trustAnchors: fx.trustAnchors1of1,
     reportPins: {
-      endpointUrl: "https://reports.zentri.me/v1/report",
+      endpointUrl: "https://reports.krotri.app/v1/report",
       primaryKey: { keyId: "test-key", publicKeyBase64: bytesToBase64(reportKp.publicKey) },
       backupKey: null,
       spkiSha256Pins: [],
@@ -3128,7 +3128,7 @@ test("get-mismatch reports zentriPending=true after enterprise delivery finishes
       if (url === "https://secops.corp.example/mismatch") {
         return new Response("", { status: 202 });
       }
-      if (url === "https://reports.zentri.me/v1/report") {
+      if (url === "https://reports.krotri.app/v1/report") {
         markZentriStarted();
         await zentriGate;
         return new Response("", { status: 202 });
@@ -3149,11 +3149,11 @@ test("get-mismatch reports zentriPending=true after enterprise delivery finishes
     { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/auto-poll.js" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-auto-poll",
-      tab: { id: 1, url: "https://drive.zentri.me/" },
+      tab: { id: 1, url: "https://drive.krotri.app/" },
     },
   );
   await zentriStarted;
@@ -3215,7 +3215,7 @@ test("stale Firefox subresource mismatch from previous document does not clobber
   // 1. Tab 80 loads Doc A and starts a slow stylesheet request bound to Doc A.
   await fake.triggerBeforeRequest({
     requestId: "req-doc-a-html",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 80,
     frameId: 0,
     type: "main_frame",
@@ -3228,12 +3228,12 @@ test("stale Firefox subresource mismatch from previous document does not clobber
   await controller.handleMainFrameCommit({
     tabId: 80,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
   });
 
   await fake.triggerBeforeRequest({
     requestId: "req-doc-a-slow-css",
-    url: "https://drive.zentri.me/assets/index-77d0.css",
+    url: "https://drive.krotri.app/assets/index-77d0.css",
     tabId: 80,
     frameId: 0,
     type: "stylesheet",
@@ -3244,7 +3244,7 @@ test("stale Firefox subresource mismatch from previous document does not clobber
   // 2. Before Doc A's stylesheet finishes, Tab 80 navigates to verified Doc B!
   await fake.triggerBeforeRequest({
     requestId: "req-doc-b-html",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 80,
     frameId: 0,
     type: "main_frame",
@@ -3257,7 +3257,7 @@ test("stale Firefox subresource mismatch from previous document does not clobber
   await controller.handleMainFrameCommit({
     tabId: 80,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
   });
   assert.equal(fake.badgeByTab.get(80), "OK");
 
@@ -3271,10 +3271,10 @@ test("stale Firefox subresource mismatch from previous document does not clobber
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
-      tab: { id: 80, url: "https://drive.zentri.me/" },
+      tab: { id: 80, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(docBHello.verified, true);
@@ -3346,7 +3346,7 @@ test("failed syncEnforcementRules during refresh is retried on subsequent refres
   // Subsequent refresh sees identical v2 release set (changed=false), yet MUST retry DNR sync!
   await controller.maybeRefreshOrigin(
     {
-      origin: "https://drive.zentri.me",
+      origin: "https://drive.krotri.app",
       app: "kydrive-web",
       channel: "stable",
       source: "builtin",
@@ -3359,18 +3359,18 @@ test("failed syncEnforcementRules during refresh is retried on subsequent refres
   await navigateChrome(fake, controller, {
     tabId: 85,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     documentId: "doc-after-dnr-retry",
   });
   const hello = (await controller.handleMessage(
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-after-dnr-retry",
-      tab: { id: 85, url: "https://drive.zentri.me/" },
+      tab: { id: 85, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean; readonly status?: { readonly version: string } };
   assert.equal(hello.verified, true);
@@ -3423,7 +3423,7 @@ test("delayed mismatch persistence across navigation to a non-enrolled origin ke
   await navigateChrome(fake, controller, {
     tabId: 90,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     documentId: "doc-enrolled-90",
   });
   assert.equal(fake.badgeByTab.get(90), "OK");
@@ -3434,11 +3434,11 @@ test("delayed mismatch persistence across navigation to a non-enrolled origin ke
     { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/delayed.js" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-enrolled-90",
-      tab: { id: 90, url: "https://drive.zentri.me/" },
+      tab: { id: 90, url: "https://drive.krotri.app/" },
     },
   );
   await saveStarted;
@@ -3495,11 +3495,11 @@ test("failed saveZentriPreference during send with remember=true clears dispatch
     { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/quota.js" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-quota",
-      tab: { id: 91, url: "https://drive.zentri.me/" },
+      tab: { id: 91, url: "https://drive.krotri.app/" },
     },
   );
   const state = (await controller.handleMessage(
@@ -3695,14 +3695,14 @@ test("storage failures during mismatch save or rate-history save clean up pendin
   const controller = new KyVerifyController(fake.api, {
     trustAnchors: fx.trustAnchors1of1,
     reportPins: {
-      endpointUrl: "https://reports.zentri.me/v1/report",
+      endpointUrl: "https://reports.krotri.app/v1/report",
       primaryKey: { keyId: "test-key", publicKeyBase64: bytesToBase64(reportKp.publicKey) },
       backupKey: null,
       spkiSha256Pins: [],
     },
     browserInfo: { name: "chrome", majorVersion: "141" },
     fetchFn: async (url) => {
-      if (url === "https://secops.corp.example/mismatch" || url === "https://reports.zentri.me/v1/report") {
+      if (url === "https://secops.corp.example/mismatch" || url === "https://reports.krotri.app/v1/report") {
         return new Response("", { status: 202 });
       }
       if (url.includes("kydrive-web")) {
@@ -3722,11 +3722,11 @@ test("storage failures during mismatch save or rate-history save clean up pendin
         { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/fail-save.js" },
         {
           id: "ext-test-id",
-          origin: "https://drive.zentri.me",
-          url: "https://drive.zentri.me/",
+          origin: "https://drive.krotri.app",
+          url: "https://drive.krotri.app/",
           frameId: 0,
           documentId: "doc-save-fail",
-          tab: { id: 96, url: "https://drive.zentri.me/" },
+          tab: { id: 96, url: "https://drive.krotri.app/" },
         },
       ),
     /QuotaExceededError: mismatchRecords/,
@@ -3799,7 +3799,7 @@ test("Firefox stale mismatch completing after navigation to a non-enrolled origi
   // 1. Enrolled request starts on Tab 97 (still downloading).
   await fake.triggerBeforeRequest({
     requestId: "req-stale-ff-97",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 97,
     frameId: 0,
     type: "main_frame",
@@ -3831,8 +3831,8 @@ test("Firefox stale mismatch completing after navigation to a non-enrolled origi
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       tab: { id: 97, url: "https://unrelated.example/" },
     },
@@ -3893,11 +3893,11 @@ test("delayed failed remembered-send save preserves a subsequently saved never p
     { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/pref-race.js" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-pref-race",
-      tab: { id: 98, url: "https://drive.zentri.me/" },
+      tab: { id: 98, url: "https://drive.krotri.app/" },
     },
   );
   const state = (await controller.handleMessage(
@@ -4148,11 +4148,11 @@ test("serialized mismatch persistence preserves all records even when an earlier
     { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/serial-a.js" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-serial-a",
-      tab: { id: 100, url: "https://drive.zentri.me/" },
+      tab: { id: 100, url: "https://drive.krotri.app/" },
     },
   );
   await firstStarted;
@@ -4162,11 +4162,11 @@ test("serialized mismatch persistence preserves all records even when an earlier
     { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/serial-b.js" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-serial-b",
-      tab: { id: 100, url: "https://drive.zentri.me/" },
+      tab: { id: 100, url: "https://drive.krotri.app/" },
     },
   );
   for (let i = 0; i < 4; i += 1) {
@@ -4440,7 +4440,7 @@ test("storage write failure during refresh still syncs DNR rules on a subsequent
   await controller.init();
 
   const enrolled = {
-    origin: "https://drive.zentri.me",
+    origin: "https://drive.krotri.app",
     app: "kydrive-web" as const,
     channel: "stable" as const,
     source: "builtin" as const,
@@ -4456,7 +4456,7 @@ test("storage write failure during refresh still syncs DNR rules on a subsequent
 
   // DNR rule is still LOCKDOWN_CSP because syncEnforcementRules was skipped when saveFloors threw.
   const lockdownRule = fake.dnrRules.find(
-    (r) => r.condition.urlFilter === "|https://drive.zentri.me/",
+    (r) => r.condition.urlFilter === "|https://drive.krotri.app/",
   );
   assert.equal(
     lockdownRule?.action.responseHeaders.find((h) => h.header === "Content-Security-Policy")?.value,
@@ -4468,7 +4468,7 @@ test("storage write failure during refresh still syncs DNR rules on a subsequent
   await controller.maybeRefreshOrigin(enrolled, true);
 
   const syncedRule = fake.dnrRules.find(
-    (r) => r.condition.urlFilter === "|https://drive.zentri.me/",
+    (r) => r.condition.urlFilter === "|https://drive.krotri.app/",
   );
   const syncedCsp = syncedRule?.action.responseHeaders.find(
     (h) => h.header === "Content-Security-Policy",
@@ -4478,18 +4478,18 @@ test("storage write failure during refresh still syncs DNR rules on a subsequent
   await navigateChrome(fake, controller, {
     tabId: 103,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     documentId: "doc-storage-retry-ok",
   });
   const hello = (await controller.handleMessage(
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-storage-retry-ok",
-      tab: { id: 103, url: "https://drive.zentri.me/" },
+      tab: { id: 103, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(hello.verified, true);
@@ -4660,7 +4660,7 @@ test("rejected badge update during floor advancement never blocks DNR synchroniz
   await navigateChrome(fake, controller, {
     tabId: 1,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     documentId: "doc-closed-tab-1",
   });
   await navigateChrome(fake, controller, {
@@ -4675,7 +4675,7 @@ test("rejected badge update during floor advancement never blocks DNR synchroniz
   rejectTab1Badge = true;
   hostedServesNew = true;
   const hosted = {
-    origin: "https://drive.zentri.me",
+    origin: "https://drive.krotri.app",
     app: "kydrive-web" as const,
     channel: "stable" as const,
     source: "builtin" as const,
@@ -4698,7 +4698,7 @@ test("rejected badge update during floor advancement never blocks DNR synchroniz
   assert.equal(corpCsp, LOCKDOWN_CSP, "retired sibling origin must lock down in DNR");
 
   const hostedRule = fake.dnrRules.find(
-    (r) => r.condition.urlFilter === "|https://drive.zentri.me/",
+    (r) => r.condition.urlFilter === "|https://drive.krotri.app/",
   );
   const hostedCsp = hostedRule?.action.responseHeaders.find(
     (h) => h.header === "Content-Security-Policy",
@@ -4736,7 +4736,7 @@ test("remove-origin rejects built-in and managed origins without clearing verifi
   await controller.init();
 
   const removeBuiltin = (await controller.handleMessage(
-    { type: "kyverify:ui:remove-origin", origin: "https://drive.zentri.me" },
+    { type: "kyverify:ui:remove-origin", origin: "https://drive.krotri.app" },
     { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/settings.html" },
   )) as { readonly ok: boolean; readonly error?: string };
   assert.equal(removeBuiltin.ok, false);
@@ -4749,7 +4749,7 @@ test("remove-origin rejects built-in and managed origins without clearing verifi
   assert.equal(removeManaged.ok, false);
   assert.equal(removeManaged.error, "origin-controlled-by-builtin-or-policy");
 
-  for (const origin of ["https://drive.zentri.me", "https://drive.managed.example"]) {
+  for (const origin of ["https://drive.krotri.app", "https://drive.managed.example"]) {
     const rule = fake.dnrRules.find((r) => r.condition.urlFilter === `|${origin}/`);
     const csp = rule?.action.responseHeaders.find(
       (h) => h.header === "Content-Security-Policy",
@@ -4821,7 +4821,7 @@ test("mismatch on an open v1 document after refresh accepts v2 attributes releas
   await navigateChrome(fake, controller, {
     tabId: 105,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     documentId: "doc-open-v1",
   });
 
@@ -4829,7 +4829,7 @@ test("mismatch on an open v1 document after refresh accepts v2 attributes releas
   serveV2 = true;
   await controller.maybeRefreshOrigin(
     {
-      origin: "https://drive.zentri.me",
+      origin: "https://drive.krotri.app",
       app: "kydrive-web",
       channel: "stable",
       source: "builtin",
@@ -4842,22 +4842,22 @@ test("mismatch on an open v1 document after refresh accepts v2 attributes releas
     { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/evil-1.js" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-open-v1",
-      tab: { id: 105, url: "https://drive.zentri.me/" },
+      tab: { id: 105, url: "https://drive.krotri.app/" },
     },
   );
   await controller.handleMessage(
     { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/evil-2.js" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-open-v1",
-      tab: { id: 105, url: "https://drive.zentri.me/" },
+      tab: { id: 105, url: "https://drive.krotri.app/" },
     },
   );
 
@@ -4937,14 +4937,14 @@ test("Firefox coordinates refresh and header/body policy snapshots so v2 HTML is
   // and filter.onstop -> v2 HTML MUST NOT pass under v1's incompatible CSP!
   await fake.triggerBeforeRequest({
     requestId: "req-ff-race-1",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 106,
     frameId: 0,
     type: "main_frame",
   });
   const headers1 = await fake.triggerHeadersReceived({
     requestId: "req-ff-race-1",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 106,
     frameId: 0,
     type: "main_frame",
@@ -4962,7 +4962,7 @@ test("Firefox coordinates refresh and header/body policy snapshots so v2 HTML is
   serveV2 = true;
   await controller.maybeRefreshOrigin(
     {
-      origin: "https://drive.zentri.me",
+      origin: "https://drive.krotri.app",
       app: "kydrive-web",
       channel: "stable",
       source: "builtin",
@@ -4985,10 +4985,10 @@ test("Firefox coordinates refresh and header/body policy snapshots so v2 HTML is
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
-      tab: { id: 106, url: "https://drive.zentri.me/" },
+      tab: { id: 106, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(hello1.verified, false);
@@ -4999,7 +4999,7 @@ test("Firefox coordinates refresh and header/body policy snapshots so v2 HTML is
   serveV2 = false;
   await controller.maybeRefreshOrigin(
     {
-      origin: "https://drive.zentri.me",
+      origin: "https://drive.krotri.app",
       app: "kydrive-web",
       channel: "stable",
       source: "builtin",
@@ -5012,7 +5012,7 @@ test("Firefox coordinates refresh and header/body policy snapshots so v2 HTML is
 
   await fake.triggerBeforeRequest({
     requestId: "req-ff-race-2",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 107,
     frameId: 0,
     type: "main_frame",
@@ -5021,7 +5021,7 @@ test("Firefox coordinates refresh and header/body policy snapshots so v2 HTML is
 
   const headers2Promise = fake.triggerHeadersReceived({
     requestId: "req-ff-race-2",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 107,
     frameId: 0,
     type: "main_frame",
@@ -5046,17 +5046,17 @@ test("Firefox coordinates refresh and header/body policy snapshots so v2 HTML is
   await controller.handleMainFrameCommit({
     tabId: 107,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
   });
 
   const hello2 = (await controller.handleMessage(
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
-      tab: { id: 107, url: "https://drive.zentri.me/" },
+      tab: { id: 107, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean; readonly status?: { readonly version: string } };
   assert.equal(hello2.verified, true);
@@ -5307,7 +5307,7 @@ test("Firefox requires a matching navigation commit before publishing verificati
   // badge and page authorization MUST remain unverified!
   await fake.triggerBeforeRequest({
     requestId: "req-ff-download",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 110,
     frameId: 0,
     type: "main_frame",
@@ -5323,10 +5323,10 @@ test("Firefox requires a matching navigation commit before publishing verificati
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
-      tab: { id: 110, url: "https://drive.zentri.me/" },
+      tab: { id: 110, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(dlHello.verified, false);
@@ -5335,21 +5335,21 @@ test("Firefox requires a matching navigation commit before publishing verificati
   await controller.handleMainFrameError({
     tabId: 110,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
   });
   await controller.handleMainFrameCommit({
     tabId: 110,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
   });
   const afterErrorHello = (await controller.handleMessage(
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
-      tab: { id: 110, url: "https://drive.zentri.me/" },
+      tab: { id: 110, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(afterErrorHello.verified, false);
@@ -5358,7 +5358,7 @@ test("Firefox requires a matching navigation commit before publishing verificati
   // 2. Order A (onstop BEFORE onCommitted): unverified before commit, verified after commit.
   await fake.triggerBeforeRequest({
     requestId: "req-ff-order-a",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 111,
     frameId: 0,
     type: "main_frame",
@@ -5373,17 +5373,17 @@ test("Firefox requires a matching navigation commit before publishing verificati
   await controller.handleMainFrameCommit({
     tabId: 111,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
   });
   assert.equal(fake.badgeByTab.get(111), "OK");
   const helloA = (await controller.handleMessage(
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
-      tab: { id: 111, url: "https://drive.zentri.me/" },
+      tab: { id: 111, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(helloA.verified, true);
@@ -5391,7 +5391,7 @@ test("Firefox requires a matching navigation commit before publishing verificati
   // 3. Order B (onCommitted BEFORE onstop): unverified before onstop, verified after onstop.
   await fake.triggerBeforeRequest({
     requestId: "req-ff-order-b",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 112,
     frameId: 0,
     type: "main_frame",
@@ -5403,7 +5403,7 @@ test("Firefox requires a matching navigation commit before publishing verificati
   await controller.handleMainFrameCommit({
     tabId: 112,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
   });
   assert.equal(fake.badgeByTab.get(112), "");
 
@@ -5414,10 +5414,10 @@ test("Firefox requires a matching navigation commit before publishing verificati
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
-      tab: { id: 112, url: "https://drive.zentri.me/" },
+      tab: { id: 112, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(helloB.verified, true);
@@ -5467,7 +5467,7 @@ test("Chrome clears previous green badge immediately on navigation commit before
   await navigateChrome(fake, controller, {
     tabId: 113,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     documentId: "doc-green-before-unlisted",
   });
   assert.equal(fake.badgeByTab.get(113), "OK");
@@ -5478,7 +5478,7 @@ test("Chrome clears previous green badge immediately on navigation commit before
   const unlistedNav = navigateChrome(fake, controller, {
     tabId: 113,
     frameId: 0,
-    url: "https://drive.zentri.me/unlisted-injected.html",
+    url: "https://drive.krotri.app/unlisted-injected.html",
     documentId: "doc-unlisted-pending",
   });
   await refreshStarted;
@@ -5488,11 +5488,11 @@ test("Chrome clears previous green badge immediately on navigation commit before
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/unlisted-injected.html",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/unlisted-injected.html",
       frameId: 0,
       documentId: "doc-unlisted-pending",
-      tab: { id: 113, url: "https://drive.zentri.me/unlisted-injected.html" },
+      tab: { id: 113, url: "https://drive.krotri.app/unlisted-injected.html" },
     },
   )) as { readonly verified: boolean };
   assert.equal(midHello.verified, false);
@@ -5547,7 +5547,7 @@ test("Chrome clears a retained OK badge on navigation commit before fresh-worker
   const commitPromise = controller.handleMainFrameCommit({
     tabId: 114,
     frameId: 0,
-    url: "https://drive.zentri.me/unlisted-after-restart.html",
+    url: "https://drive.krotri.app/unlisted-after-restart.html",
     documentId: "doc-restart-commit",
   });
   await initFetchStarted;
@@ -5602,7 +5602,7 @@ test("Firefox closes filter with blocked stub and records mismatch if SHA-384 di
   try {
     await fake.triggerBeforeRequest({
       requestId: "req-ff-digest-fail",
-      url: "https://drive.zentri.me/",
+      url: "https://drive.krotri.app/",
       tabId: 115,
       frameId: 0,
       type: "main_frame",
@@ -5655,21 +5655,21 @@ test("delayed navigation error for aborted navigation A does not discard newer n
 
   await fakeChrome.triggerBeforeRequest({
     requestId: "req-chrome-nav-a",
-    url: "https://drive.zentri.me/aborted-a",
+    url: "https://drive.krotri.app/aborted-a",
     tabId: 116,
     frameId: 0,
     type: "main_frame",
   });
   await fakeChrome.triggerBeforeRequest({
     requestId: "req-chrome-nav-b",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 116,
     frameId: 0,
     type: "main_frame",
   });
   await fakeChrome.triggerHeadersReceived({
     requestId: "req-chrome-nav-b",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 116,
     frameId: 0,
     type: "main_frame",
@@ -5679,24 +5679,24 @@ test("delayed navigation error for aborted navigation A does not discard newer n
   await chromeCtrl.handleMainFrameError({
     tabId: 116,
     frameId: 0,
-    url: "https://drive.zentri.me/aborted-a",
+    url: "https://drive.krotri.app/aborted-a",
   });
 
   await chromeCtrl.handleMainFrameCommit({
     tabId: 116,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     documentId: "doc-chrome-nav-b",
   });
   const chromeHello = (await chromeCtrl.handleMessage(
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-chrome-nav-b",
-      tab: { id: 116, url: "https://drive.zentri.me/" },
+      tab: { id: 116, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(chromeHello.verified, true);
@@ -5720,14 +5720,14 @@ test("delayed navigation error for aborted navigation A does not discard newer n
 
   await fakeFf.triggerBeforeRequest({
     requestId: "req-ff-nav-a",
-    url: "https://drive.zentri.me/aborted-a",
+    url: "https://drive.krotri.app/aborted-a",
     tabId: 117,
     frameId: 0,
     type: "main_frame",
   });
   await fakeFf.triggerBeforeRequest({
     requestId: "req-ff-nav-b",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 117,
     frameId: 0,
     type: "main_frame",
@@ -5737,7 +5737,7 @@ test("delayed navigation error for aborted navigation A does not discard newer n
   await ffCtrl.handleMainFrameError({
     tabId: 117,
     frameId: 0,
-    url: "https://drive.zentri.me/aborted-a",
+    url: "https://drive.krotri.app/aborted-a",
   });
 
   const recB = fakeFf.getFilterRecord("req-ff-nav-b");
@@ -5749,16 +5749,16 @@ test("delayed navigation error for aborted navigation A does not discard newer n
   await ffCtrl.handleMainFrameCommit({
     tabId: 117,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
   });
   const ffHello = (await ffCtrl.handleMessage(
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
-      tab: { id: 117, url: "https://drive.zentri.me/" },
+      tab: { id: 117, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(ffHello.verified, true);
@@ -5768,21 +5768,21 @@ test("delayed navigation error for aborted navigation A does not discard newer n
   // then A's delayed error for "/" arrives -> B MUST survive and verify cleanly!
   await fakeChrome.triggerBeforeRequest({
     requestId: "req-chrome-same-a",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 118,
     frameId: 0,
     type: "main_frame",
   });
   await fakeChrome.triggerBeforeRequest({
     requestId: "req-chrome-same-b",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 118,
     frameId: 0,
     type: "main_frame",
   });
   await fakeChrome.triggerHeadersReceived({
     requestId: "req-chrome-same-b",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 118,
     frameId: 0,
     type: "main_frame",
@@ -5790,23 +5790,23 @@ test("delayed navigation error for aborted navigation A does not discard newer n
   await chromeCtrl.handleMainFrameError({
     tabId: 118,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
   });
   await chromeCtrl.handleMainFrameCommit({
     tabId: 118,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     documentId: "doc-chrome-same-b",
   });
   const chromeSameHello = (await chromeCtrl.handleMessage(
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-chrome-same-b",
-      tab: { id: 118, url: "https://drive.zentri.me/" },
+      tab: { id: 118, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(chromeSameHello.verified, true);
@@ -5816,14 +5816,14 @@ test("delayed navigation error for aborted navigation A does not discard newer n
   // then A's delayed URL-only error for "/" arrives -> B MUST survive and verify cleanly!
   await fakeFf.triggerBeforeRequest({
     requestId: "req-ff-same-a",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 119,
     frameId: 0,
     type: "main_frame",
   });
   await fakeFf.triggerBeforeRequest({
     requestId: "req-ff-same-b",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 119,
     frameId: 0,
     type: "main_frame",
@@ -5831,7 +5831,7 @@ test("delayed navigation error for aborted navigation A does not discard newer n
   await ffCtrl.handleMainFrameError({
     tabId: 119,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
   });
   const recSameB = fakeFf.getFilterRecord("req-ff-same-b");
   assert.ok(recSameB);
@@ -5841,16 +5841,16 @@ test("delayed navigation error for aborted navigation A does not discard newer n
   await ffCtrl.handleMainFrameCommit({
     tabId: 119,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
   });
   const ffSameHello = (await ffCtrl.handleMessage(
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
-      tab: { id: 119, url: "https://drive.zentri.me/" },
+      tab: { id: 119, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(ffSameHello.verified, true);
@@ -5859,21 +5859,21 @@ test("delayed navigation error for aborted navigation A does not discard newer n
   // 5. Delayed onHeadersReceived for superseded navigation A must not overwrite navigation B's policy!
   await fakeChrome.triggerBeforeRequest({
     requestId: "req-chrome-stale-hdr-a",
-    url: "https://drive.zentri.me/old-a",
+    url: "https://drive.krotri.app/old-a",
     tabId: 120,
     frameId: 0,
     type: "main_frame",
   });
   await fakeChrome.triggerBeforeRequest({
     requestId: "req-chrome-stale-hdr-b",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 120,
     frameId: 0,
     type: "main_frame",
   });
   await fakeChrome.triggerHeadersReceived({
     requestId: "req-chrome-stale-hdr-b",
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     tabId: 120,
     frameId: 0,
     type: "main_frame",
@@ -5881,7 +5881,7 @@ test("delayed navigation error for aborted navigation A does not discard newer n
   // Delayed headers for superseded navigation A arrive AFTER B's headers!
   await fakeChrome.triggerHeadersReceived({
     requestId: "req-chrome-stale-hdr-a",
-    url: "https://drive.zentri.me/old-a",
+    url: "https://drive.krotri.app/old-a",
     tabId: 120,
     frameId: 0,
     type: "main_frame",
@@ -5889,18 +5889,18 @@ test("delayed navigation error for aborted navigation A does not discard newer n
   await chromeCtrl.handleMainFrameCommit({
     tabId: 120,
     frameId: 0,
-    url: "https://drive.zentri.me/",
+    url: "https://drive.krotri.app/",
     documentId: "doc-chrome-stale-hdr-b",
   });
   const staleHdrHello = (await chromeCtrl.handleMessage(
     { type: "kyverify:cs:hello" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-chrome-stale-hdr-b",
-      tab: { id: 120, url: "https://drive.zentri.me/" },
+      tab: { id: 120, url: "https://drive.krotri.app/" },
     },
   )) as { readonly verified: boolean };
   assert.equal(staleHdrHello.verified, true);
@@ -5941,14 +5941,14 @@ test("remembered decline awaiting preference save never overwrites a concurrent 
   const controller = new KyVerifyController(fake.api, {
     trustAnchors: fx.trustAnchors1of1,
     reportPins: {
-      endpointUrl: "https://reports.zentri.me/v1/report",
+      endpointUrl: "https://reports.krotri.app/v1/report",
       primaryKey: { keyId: "test-key", publicKeyBase64: bytesToBase64(reportKp.publicKey) },
       backupKey: null,
       spkiSha256Pins: [],
     },
     browserInfo: { name: "chrome", majorVersion: "141" },
     fetchFn: async (url) => {
-      if (url === "https://reports.zentri.me/v1/report") {
+      if (url === "https://reports.krotri.app/v1/report") {
         return new Response("", { status: 202 });
       }
       if (url.includes("kydrive-web")) {
@@ -5963,11 +5963,11 @@ test("remembered decline awaiting preference save never overwrites a concurrent 
     { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/race-send.js" },
     {
       id: "ext-test-id",
-      origin: "https://drive.zentri.me",
-      url: "https://drive.zentri.me/",
+      origin: "https://drive.krotri.app",
+      url: "https://drive.krotri.app/",
       frameId: 0,
       documentId: "doc-decline-send-race",
-      tab: { id: 121, url: "https://drive.zentri.me/" },
+      tab: { id: 121, url: "https://drive.krotri.app/" },
     },
   );
   const initial = (await controller.handleMessage(
@@ -6573,7 +6573,7 @@ test("Chrome commit preserves same-document mismatch recorded while awaiting fin
     witnesses: [fx.witness1, fx.witness2],
   });
 
-  const origin = "https://drive.zentri.me";
+  const origin = "https://drive.krotri.app";
   const tabId = 51;
   const docId = "doc-chrome-perm-mismatch-race";
   const fake = createFakeExtensionApi({
@@ -6684,7 +6684,7 @@ test("Firefox publishFirefoxVerified preserves same-document mismatch recorded w
     witnesses: [fx.witness1, fx.witness2],
   });
 
-  const origin = "https://drive.zentri.me";
+  const origin = "https://drive.krotri.app";
   const tabId = 52;
   const fake = createFakeExtensionApi({
     firefox: true,

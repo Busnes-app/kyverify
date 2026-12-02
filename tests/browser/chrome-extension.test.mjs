@@ -6,7 +6,7 @@
  * 2. Opens popup.html, mismatch.html, and settings.html and verifies zero
  *    console/page/CSP errors.
  * 3. Proves Chrome's declarativeNetRequest modifyHeaders enforcement on a built-in
- *    host permission origin (https://drive.zentri.me:<port>) and negative control.
+ *    host permission origin (https://drive.krotri.app:<port>) and negative control.
  * 4. Proves a self-hosted origin (https://drive.selfhosted.test:<port>) starts
  *    WITHOUT host permission, cannot be enforced by DNR without it, and that a web
  *    page cannot trigger enrolment or a permission request by itself.
@@ -149,9 +149,9 @@ execFileSync(
     "1",
     "-nodes",
     "-subj",
-    "/CN=drive.zentri.me",
+    "/CN=drive.krotri.app",
     "-addext",
-    "subjectAltName=DNS:drive.zentri.me,DNS:drive.selfhosted.test,DNS:untrusted.selfhosted.test",
+    "subjectAltName=DNS:drive.krotri.app,DNS:drive.selfhosted.test,DNS:untrusted.selfhosted.test",
   ],
   { stdio: "ignore" },
 );
@@ -256,7 +256,7 @@ const server = https.createServer(
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const address = server.address();
 const port = typeof address === "object" && address ? address.port : 0;
-const builtinOrigin = `https://drive.zentri.me:${port}`;
+const builtinOrigin = `https://drive.krotri.app:${port}`;
 const selfHostedOrigin = `https://drive.selfhosted.test:${port}`;
 const untrustedOrigin = `https://untrusted.selfhosted.test:${port}`;
 
@@ -270,7 +270,7 @@ async function launchChromiumWithExt(profileDir, extDir) {
     args: [
       `--disable-extensions-except=${extDir}`,
       `--load-extension=${extDir}`,
-      "--host-resolver-rules=MAP drive.zentri.me 127.0.0.1, MAP drive.selfhosted.test 127.0.0.1, MAP untrusted.selfhosted.test 127.0.0.1",
+      "--host-resolver-rules=MAP drive.krotri.app 127.0.0.1, MAP drive.selfhosted.test 127.0.0.1, MAP untrusted.selfhosted.test 127.0.0.1",
       "--ignore-certificate-errors",
       "--no-sandbox",
     ],
@@ -316,7 +316,7 @@ try {
 
   // 2. Verify initial host permissions: built-in granted, self-hosted NOT granted.
   const initialPerms = await prod.sw.evaluate(async () => ({
-    hasBuiltin: await chrome.permissions.contains({ origins: ["https://drive.zentri.me/*"] }),
+    hasBuiltin: await chrome.permissions.contains({ origins: ["https://drive.krotri.app/*"] }),
     hasSelfHosted: await chrome.permissions.contains({
       origins: ["https://drive.selfhosted.test/*"],
     }),
