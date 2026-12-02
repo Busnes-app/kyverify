@@ -1,5 +1,5 @@
 /**
- * Zentri Verify (KyVerify) MV3 background entrypoint (Chrome, Edge, desktop Firefox).
+ * Zentri.me Verify (KyVerify) MV3 background entrypoint (Chrome, Edge, desktop Firefox).
  */
 
 import { getExtensionApi } from "./api.js";

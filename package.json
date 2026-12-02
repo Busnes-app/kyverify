@@ -2,7 +2,7 @@
   "name": "kyverify",
   "version": "0.1.0",
   "private": true,
-  "description": "Zentri Verify (KyVerify) — browser extension verifying Ky web app releases against signed, Sigsum-logged manifests",
+  "description": "Zentri.me Verify (KyVerify) — browser extension verifying Ky web app releases against signed, Sigsum-logged manifests",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -15,7 +15,9 @@
     "test": "node scripts/run-tests.mjs",
     "test:browser": "node tests/browser/chrome-extension.test.mjs",
     "verify:reproducible": "node scripts/verify-reproducible.mjs",
-    "verify:store-compare": "node scripts/compare-store-package.mjs"
+    "verify:store-compare": "node scripts/compare-store-package.mjs",
+    "check:brand": "node vendor/ky-ui/check-vendor.mjs && node vendor/ky-ui/check-brand.mjs src manifests scripts",
+    "sync:ky-ui": "node scripts/sync-ky-ui.mjs"
   },
   "dependencies": {
     "@noble/curves": "2.4.0",

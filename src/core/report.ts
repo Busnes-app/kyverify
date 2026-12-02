@@ -45,7 +45,7 @@ export interface LocalMismatchRecord {
   readonly resources: readonly MismatchResource[];
   readonly detail: string;
   readonly officialKyRelease: boolean;
-  readonly createdAt: string; // ISO UTC — kept local & for Enterprise only, NEVER sent to Zentri
+  readonly createdAt: string; // ISO UTC — kept local & for Enterprise only, NEVER sent to Zentri.me
   readonly enterpriseSent: boolean;
   readonly zentriStatus: "not-offered" | "pending-ask" | "sent" | "declined" | "rate-limited" | "failed";
 }

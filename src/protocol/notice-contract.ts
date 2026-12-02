@@ -1,5 +1,5 @@
 /**
- * Frozen v1 page <-> Zentri Verify (KyVerify) detection and status contract (spec §4, §6).
+ * Frozen v1 page <-> Zentri.me Verify (KyVerify) detection and status contract (spec §4, §6).
  *
  * Handshake:
  * 1. Page (top frame, enrolled origin) calls:

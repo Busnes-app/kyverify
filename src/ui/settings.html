@@ -2,14 +2,14 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Zentri Verify — Settings</title>
+    <title>{{kyverify}} — Settings</title>
     <link rel="stylesheet" href="common.css" />
   </head>
   <body class="page-body">
     <header class="top-bar">
       <div class="brand">
         <img src="../icons/shield-grey-32.png" alt="" />
-        <span>Zentri Verify — Settings</span>
+        <span>{{kyverify}} — Settings</span>
       </div>
       <span id="version-label" class="muted mono"></span>
     </header>
@@ -21,7 +21,7 @@
     <section class="card">
       <h2>Enrolled origins</h2>
       <p class="muted">
-        Zentri Verify verifies only enrolled origins. Built-in Zentri origins and Enterprise managed
+        {{kyverify}} verifies only enrolled origins. Built-in {{suite}} origins and Enterprise managed
         origins cannot be removed here.
       </p>
       <table class="data-table spacer">
@@ -41,10 +41,10 @@
       <form id="add-origin-form" class="row spacer">
         <input id="origin-input" type="url" placeholder="https://drive.example.com" required />
         <select id="app-select" aria-label="Application">
-          <option value="kydrive-web">KyDrive web</option>
-          <option value="kypost-web">KyPost web</option>
-          <option value="kymessages-web">KyMessages web</option>
-          <option value="kynotes-web">KyNotes web</option>
+          <option value="kydrive-web">{{kydrive}} web</option>
+          <option value="kypost-web">{{kypost}} web</option>
+          <option value="kymessages-web">{{kymessage}} web</option>
+          <option value="kynotes-web">{{kynotes}} web</option>
         </select>
         <select id="channel-select" aria-label="Release channel">
           <option value="stable">stable</option>
@@ -56,10 +56,10 @@
     </section>
 
     <section class="card">
-      <h2>Mismatch reports to Zentri</h2>
+      <h2>Mismatch reports to {{suite}}</h2>
       <p id="zentri-managed-off" class="muted hidden"></p>
       <div id="zentri-pref-controls" class="row">
-        <label for="zentri-pref-select">Mismatch reports to Zentri:</label>
+        <label for="zentri-pref-select">Mismatch reports to {{suite}}:</label>
         <select id="zentri-pref-select">
           <option value="ask">Ask each time</option>
           <option value="always">Always send</option>

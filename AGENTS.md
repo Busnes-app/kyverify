@@ -1,8 +1,8 @@
-# KyVerify (Zentri Verify)
+# KyVerify (Zentri.me Verify)
 
 ## Purpose
 
-**KyVerify** (shipped as **Zentri Verify**) is the MV3 browser extension for Chrome, Edge, and desktop Firefox that verifies KyDrive, KyPost, KyMessages, and KyNotes web app releases against signed, Sigsum-logged manifests. Firefox for Android is never supported.
+**KyVerify** (shipped as **Zentri.me Verify**) is the MV3 browser extension for Chrome, Edge, and desktop Firefox that verifies KyDrive, KyPost, KyMessages, and KyNotes web app releases against signed, Sigsum-logged manifests. Firefox for Android is never supported.
 
 ## Ownership
 
@@ -10,16 +10,17 @@
 - MV3 background verifier (Chrome/Edge DNR, Firefox `filterResponseData` + blocking `onHeadersReceived`, SW/cache clearing, notifications, reporting) and isolated-world content bridge: `src/background/`, `src/content/`.
 - Extension UI pages (pop-up, mismatch report page, settings): `src/ui/`.
 - Browser manifests and managed policy schema: `manifests/`.
-- Reproducible build, deterministic zip/icon generators, store package comparison, and test runner: `scripts/`.
+- Reproducible build, deterministic zip/icon generators, store package comparison, ky-ui brand sync, and test runner: `scripts/`.
+- Vendored ky-ui brand files (never edit by hand): `vendor/ky-ui/`.
 - Design spec and contracts: `docs/`.
 
 ## Local Contracts
 
-- Display name is **Zentri Verify** in all user-facing copy and store metadata; repo, package, and code identifiers stay `kyverify`.
+- Display names (**Zentri.me Verify**, the suite and the app names) come from ky-ui's generated `vendor/ky-ui/brand-build.json`: `src/config/brand.ts` in code, `{{suite}}`, `{{<product>}}` and `{{<product>.short}}` tokens in `manifests/` and `src/ui/*.html` (filled by `scripts/build.mjs`). Never hand-code a name. To rename, change ky-ui, run `npm run sync:ky-ui -- /path/to/ky-ui`, and rebuild. Repo, package, code, storage and managed-policy identifiers stay `kyverify`/`zentri_*`.
 - Never commit or generate production release-signing keys, Sigsum log keys, or `reports.zentri.me` private keys. Production public pins in `src/config/pins.ts` are populated by the owner at release time; automated tests use explicitly marked test-only keys in `tests/fixtures/test-keys.ts`.
 - Extension manifests must declare no `web_accessible_resources`, no `externally_connectable`, no `gecko_android`, and a strict `extension_pages` CSP with no `unsafe-inline`, `unsafe-eval`, or remote code.
 - Any new browser permission or host permission requires owner approval and must be documented in `docs/permissions.md`.
-- Managed configuration keys must match `docs/specs/2026-11-29-kyverify-design.md` §5 and `manifests/managed_schema.json`; `zentri_reports` may only disable Zentri reporting (`"off"`) and never force it on.
+- Managed configuration keys must match `docs/specs/2026-11-29-kyverify-design.md` §5 and `manifests/managed_schema.json`; `zentri_reports` may only disable Zentri.me reporting (`"off"`) and never force it on.
 
 ## Work Guidance
 
@@ -31,6 +32,7 @@
 
 - `npm run lint` — ESLint across `src/`, `tests/`, and `scripts/`.
 - `npm run typecheck` — strict `tsc --noEmit`.
+- `npm run check:brand` — vendored ky-ui hashes, and no old product names in user-facing files.
 - `npm run build` — reproducible Chrome, Edge, and Firefox MV3 builds plus `SHA256SUMS`.
 - `npm test` — unit and security property suite (`tests/unit/`).
 - `npm run verify:reproducible` — proves two independent clean builds are byte-identical.

@@ -1,5 +1,5 @@
 /**
- * Zentri Verify (KyVerify) MV3 background controller (Chrome, Edge, desktop Firefox).
+ * Zentri.me Verify (KyVerify) MV3 background controller (Chrome, Edge, desktop Firefox).
  *
  * Extracted from main.ts so lifecycle, initialization serialization, Firefox
  * filter-to-commit coordination, and bounded manifest refresh are directly
@@ -1521,7 +1521,7 @@ export class KyVerifyController {
       }
     });
 
-    // Clicking a mismatch notification opens Zentri Verify's mismatch page.
+    // Clicking a mismatch notification opens Zentri.me Verify's mismatch page.
     this.api.notifications?.onClicked.addListener((notificationId) => {
       if (!notificationId.startsWith(MISMATCH_NOTIFICATION_PREFIX)) {
         return;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { KyVerifyController } from "../../src/background/controller.js";
+import { PRODUCT_NAME } from "../../src/config/brand.js";
 import { originToMatchPattern } from "../../src/config/origins.js";
 import type { DnrRule, RegisteredContentScript, WebExtensionApi } from "../../src/env/webextension.d.ts";
 import { renderSettings } from "../../src/ui/settings.js";
@@ -143,7 +144,7 @@ function createFakeApiForSettings(options: {
   const api: WebExtensionApi = {
     runtime: {
       id: "ext-test-id",
-      getManifest: () => ({ version: "0.1.0", name: "Zentri Verify" }),
+      getManifest: () => ({ version: "0.1.0", name: PRODUCT_NAME }),
       getURL: (p: string) => `chrome-extension://ext-test-id/${p}`,
       sendMessage: async () => null,
       connect: () => {

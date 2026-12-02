@@ -1,4 +1,5 @@
 import { getExtensionApi } from "../background/api.js";
+import { PRODUCT_NAME } from "../config/brand.js";
 import {
   KY_APP_LABELS,
   originToMatchPattern,
@@ -157,7 +158,7 @@ async function initPopup(): Promise<void> {
       if (brandIcon) brandIcon.src = "../icons/shield-grey-32.png";
       verdictHeading.textContent = "Site not enrolled";
       verdictCopy.textContent =
-        "Zentri Verify only checks enrolled Ky web app origins. Other sites receive no signal.";
+        `${PRODUCT_NAME} only checks enrolled Ky web app origins. Other sites receive no signal.`;
     } else if (verdict?.kind === "verified") {
       verdictBanner.className = "banner banner-ok";
       if (brandIcon) brandIcon.src = "../icons/shield-green-32.png";
@@ -188,7 +189,7 @@ async function initPopup(): Promise<void> {
       if (brandIcon) brandIcon.src = "../icons/shield-red-32.png";
       verdictHeading.textContent = "Verification failed";
       verdictCopy.textContent =
-        "Zentri Verify blocked unverified code on this tab. No keys or plaintext are shared with this page.";
+        `${PRODUCT_NAME} blocked unverified code on this tab. No keys or plaintext are shared with this page.`;
       addMetaRow(verdictMeta, "Kind", verdict.mismatchKind, true);
       addMetaRow(verdictMeta, "Origin", verdict.origin, true);
       verdictMeta.classList.remove("hidden");

@@ -6,6 +6,7 @@ import {
   MANIFEST_RETRY_INTERVAL_MS,
   MAX_CACHED_ENVELOPES_PER_CHANNEL,
 } from "../../src/background/controller.js";
+import { PRODUCT_NAME } from "../../src/config/brand.js";
 import { extractHttpsOrigin, originToMatchPattern } from "../../src/config/origins.js";
 import { bytesToBase64, bytesToUtf8, toBufferSource, utf8ToBytes } from "../../src/core/bytes.js";
 import { deriveX25519KeyPair } from "../../src/core/hpke.js";
@@ -93,7 +94,7 @@ function createFakeExtensionApi(options: {
   const api: WebExtensionApi = {
     runtime: {
       id: "ext-test-id",
-      getManifest: () => ({ version: "0.1.0", name: "Zentri Verify" }),
+      getManifest: () => ({ version: "0.1.0", name: PRODUCT_NAME }),
       getURL: (p: string) => `chrome-extension://ext-test-id/${p}`,
       sendMessage: async () => null,
       connect: () => {
@@ -745,7 +746,7 @@ test("Firefox preserves CSP enforcement and stubs tampered HTML for oversized en
 
   assert.equal(rec.closed, true);
   const writtenText = bytesToUtf8(rec.chunks[0] ?? new Uint8Array(0));
-  assert.ok(writtenText.includes("Blocked by Zentri Verify"));
+  assert.ok(writtenText.includes(`Blocked by ${PRODUCT_NAME}`));
   assert.equal(writtenText.includes("steal()"), false);
   assert.equal(fake.badgeByTab.get(9), "!");
 });
@@ -961,7 +962,7 @@ test("Firefox defers interception until enrollment loads and blocks tampered HTM
   assert.ok(cspVal && !cspVal.includes("unsafe-inline"));
   assert.equal(filterRec.closed, true);
   const written = bytesToUtf8(filterRec.chunks[0] ?? new Uint8Array(0));
-  assert.ok(written.includes("Blocked by Zentri Verify"));
+  assert.ok(written.includes(`Blocked by ${PRODUCT_NAME}`));
   assert.equal(written.includes("evilStartup"), false);
 });
 
@@ -1682,7 +1683,7 @@ test("Firefox blocks obsolete response if rollback floor advances during async S
 
     assert.equal(rec.closed, true);
     const written = bytesToUtf8(rec.chunks[0] ?? new Uint8Array(0));
-    assert.ok(written.includes("Blocked by Zentri Verify"));
+    assert.ok(written.includes(`Blocked by ${PRODUCT_NAME}`));
     assert.equal(written.includes("old-release-40"), false);
 
     const hello = (await controller.handleMessage(
@@ -4977,7 +4978,7 @@ test("Firefox coordinates refresh and header/body policy snapshots so v2 HTML is
 
   assert.equal(rec1.closed, true);
   const written1 = bytesToUtf8(rec1.chunks[0] ?? new Uint8Array(0));
-  assert.ok(written1.includes("Blocked by Zentri Verify"), "v2 HTML must be stubbed under v1 CSP");
+  assert.ok(written1.includes(`Blocked by ${PRODUCT_NAME}`), "v2 HTML must be stubbed under v1 CSP");
   assert.equal(written1.includes("ff-v2"), false);
 
   const hello1 = (await controller.handleMessage(
@@ -5614,7 +5615,7 @@ test("Firefox closes filter with blocked stub and records mismatch if SHA-384 di
 
     assert.equal(rec.closed, true, "filter must close instead of stalling on digest error");
     const written = bytesToUtf8(rec.chunks[0] ?? new Uint8Array(0));
-    assert.ok(written.includes("Blocked by Zentri Verify"));
+    assert.ok(written.includes(`Blocked by ${PRODUCT_NAME}`));
     assert.equal(written.includes("ff-digest-reject"), false);
     assert.equal(fake.badgeByTab.get(115), "!");
   } finally {

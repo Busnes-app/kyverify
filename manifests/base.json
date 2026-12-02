@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "Zentri Verify",
-  "short_name": "Zentri Verify",
+  "name": "{{kyverify}}",
+  "short_name": "{{kyverify.short}}",
   "version": "0.1.0",
-  "description": "Verifies KyDrive, KyPost, KyMessages, and KyNotes web app code against signed, Sigsum-logged releases.",
+  "description": "Verifies {{suite}} {{kydrive.short}}, {{kypost.short}}, {{kymessage.short}}, and {{kynotes.short}} web app code against signed, Sigsum-logged releases.",
   "icons": {
     "16": "icons/shield-grey-16.png",
     "32": "icons/shield-grey-32.png",
@@ -11,7 +11,7 @@
     "128": "icons/shield-grey-128.png"
   },
   "action": {
-    "default_title": "Zentri Verify",
+    "default_title": "{{kyverify}}",
     "default_popup": "ui/popup.html",
     "default_icon": {
       "16": "icons/shield-grey-16.png",

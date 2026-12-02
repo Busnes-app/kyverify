@@ -23,6 +23,8 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Lint
         run: npm run lint
+      - name: Vendored ky-ui and brand names
+        run: npm run check:brand
       - name: Typecheck
         run: npm run typecheck
       - name: Build extensions
