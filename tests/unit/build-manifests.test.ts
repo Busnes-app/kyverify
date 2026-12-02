@@ -2,10 +2,15 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { fillBrand } from "../../scripts/build.mjs";
 import { compareStoreZipBuffers } from "../../scripts/compare-store-package.mjs";
 import { createDeterministicZip, readZipEntries } from "../../scripts/zip.mjs";
 
 const ROOT = path.resolve(process.cwd());
+const BRAND = JSON.parse(
+  readFileSync(path.join(ROOT, "vendor", "ky-ui", "brand-build.json"), "utf8"),
+) as { suite: string; products: Record<string, { title: string; manifest: { short_name: string } }> };
+const VERIFY = BRAND.products["kyverify"]!;
 
 test("built Chrome, Edge, and Firefox manifests satisfy all spec security constraints", () => {
   const distDir = path.join(ROOT, "dist");
@@ -15,8 +20,16 @@ test("built Chrome, Edge, and Firefox manifests satisfy all spec security constr
     const manifestPath = path.join(distDir, target, "manifest.json");
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
 
-    // Display name is "Zentri Verify" everywhere.
-    assert.equal(manifest["name"], "Zentri Verify");
+    // Display names come from ky-ui's generated brand-build.json, never a hand edit.
+    assert.equal(manifest["name"], VERIFY.title);
+    assert.equal(manifest["short_name"], VERIFY.manifest.short_name);
+    // Chrome recommends a short_name of at most 12 characters.
+    assert.ok((manifest["short_name"] as string).length <= 12);
+    assert.equal((manifest["action"] as { default_title?: string }).default_title, VERIFY.title);
+    const description = manifest["description"] as string;
+    assert.ok(description.startsWith(`Verifies ${BRAND.suite} `), description);
+    // Chrome caps the manifest description at 132 characters.
+    assert.ok(description.length <= 132, description);
     assert.equal(manifest["manifest_version"], 3);
 
     // Zero web_accessible_resources and zero externally_connectable (spec §4, §9).
@@ -112,4 +125,41 @@ test("compareStoreZipBuffers matches after stripping _metadata/ and META-INF/ an
   const failRes = compareStoreZipBuffers(tamperedStoreZip, localBuf);
   assert.equal(failRes.ok, false);
   assert.ok(failRes.diffs.some((d) => d.includes("background.js")));
+});
+
+test("built UI pages carry the ky-ui display names and no unreplaced brand token", () => {
+  for (const target of ["chrome", "edge", "firefox"] as const) {
+    for (const page of ["popup", "mismatch", "settings"]) {
+      const html = readFileSync(path.join(ROOT, "dist", target, "ui", `${page}.html`), "utf8");
+      assert.equal(html.includes("{{"), false, `${target}/${page}.html has an unreplaced token`);
+      assert.ok(html.includes(`<title>${VERIFY.title}`), `${target}/${page}.html title`);
+    }
+    if (target !== "firefox") {
+      const schema = readFileSync(path.join(ROOT, "dist", target, "managed_schema.json"), "utf8");
+      assert.equal(schema.includes("{{"), false);
+      const reports = (JSON.parse(schema) as { properties: Record<string, { title: string }> })
+        .properties["zentri_reports"]!;
+      assert.equal(reports.title, `${BRAND.suite} security mismatch reports`);
+    }
+    const popup = readFileSync(path.join(ROOT, "dist", target, "ui", "popup.html"), "utf8");
+    assert.ok(popup.includes(`>${BRAND.products["kydrive"]!.title} web</option>`));
+  }
+});
+
+test("fillBrand takes every name from the brand config, so a rename is a ky-ui edit", () => {
+  const brand = {
+    suite: "Acme & Co",
+    products: { kyverify: { title: "Acme <Verify>", manifest: { short_name: "Verify" } } },
+  };
+  assert.equal(
+    fillBrand("{{kyverify}} by {{suite}} ({{kyverify.short}})", brand),
+    "Acme <Verify> by Acme & Co (Verify)",
+  );
+  assert.equal(
+    fillBrand("<title>{{kyverify}}</title>", brand, (v: string) => v.replace(/[&<>]/g, "_")),
+    "<title>Acme _Verify_</title>",
+  );
+  assert.throws(() => fillBrand("{{kypost}}", brand), /Unknown brand token/);
+  assert.throws(() => fillBrand("{{suite.short}}", brand), /Unknown brand token/);
+  assert.throws(() => fillBrand("{{ kyverify }}", brand), /Unreplaced brand token/);
 });

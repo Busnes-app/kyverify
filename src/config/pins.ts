@@ -1,5 +1,5 @@
 /**
- * Pinned trust anchors and endpoints for Zentri Verify (KyVerify).
+ * Pinned trust anchors and endpoints for Krotri Verify (KyVerify).
  *
  * IMPORTANT: No private keys exist in this repository. Production release
  * signing public keys, Sigsum log/witness public keys, and reports.zentri.me

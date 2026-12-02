@@ -1,6 +1,6 @@
 # Reproducible Builds
 
-Anyone can rebuild **Zentri Verify** (`kyverify`) from a tagged commit and prove the output matches the published Chrome Web Store, Edge Add-ons, and Firefox Add-ons (AMO) packages byte-for-byte (spec §8).
+Anyone can rebuild **Krotri Verify** (`kyverify`) from a tagged commit and prove the output matches the published Chrome Web Store, Edge Add-ons, and Firefox Add-ons (AMO) packages byte-for-byte (spec §8).
 
 ## Build command
 

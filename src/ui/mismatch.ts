@@ -1,4 +1,5 @@
 import { getExtensionApi } from "../background/api.js";
+import { SUITE_NAME } from "../config/brand.js";
 import { KY_APP_LABELS } from "../config/origins.js";
 import {
   MISMATCH_ZENTRI_PROMPT_BODY,
@@ -194,7 +195,7 @@ async function initMismatchPage(): Promise<void> {
     startPolling();
   }
 
-  // Opt-in Zentri security report prompt (ONLY when eligible and not disabled by managed config).
+  // Opt-in Krotri security report prompt (ONLY when eligible and not disabled by managed config).
   const zentriCard = document.getElementById("zentri-report-card");
   const zentriHeading = document.getElementById("zentri-heading");
   const zentriBody = document.getElementById("zentri-body");
@@ -227,7 +228,7 @@ async function initMismatchPage(): Promise<void> {
       if (status === "pending-ask") {
         if (pending) {
           resultEl.classList.remove("hidden");
-          resultEl.textContent = "Sending report to Zentri...";
+          resultEl.textContent = `Sending report to ${SUITE_NAME}...`;
           if (sendBtn) sendBtn.disabled = true;
         } else {
           resultEl.classList.add("hidden");
@@ -246,7 +247,7 @@ async function initMismatchPage(): Promise<void> {
         resultEl.textContent = "Report kept locally only.";
       } else if (status === "not-offered") {
         resultEl.textContent =
-          "Reporting to Zentri is unavailable for this release. A local copy stays here.";
+          `Reporting to ${SUITE_NAME} is unavailable for this release. A local copy stays here.`;
       } else if (status === "failed") {
         resultEl.textContent = "Could not send report. A local copy stays here.";
       }
@@ -301,7 +302,7 @@ async function initMismatchPage(): Promise<void> {
             resultEl.textContent =
               out.status === "sent"
                 ? MISMATCH_ZENTRI_SENT_COPY
-                : "Report was already being sent to Zentri before decline.";
+                : `Report was already being sent to ${SUITE_NAME} before decline.`;
           }
           if (out.status !== "sent") {
             startPolling();

@@ -6,6 +6,7 @@
  * BEFORE the page receives any byte of the response.
  */
 
+import { PRODUCT_NAME } from "../config/brand.js";
 import { sriSha384, utf8ToBytes } from "./bytes.js";
 import type { ReleaseManifest } from "./manifest.js";
 import { sanitizeResourcePath } from "./report.js";
@@ -21,9 +22,9 @@ export type CheckedResourceType =
   | "worker";
 
 const BLOCKED_HTML_STUB = utf8ToBytes(
-  "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Blocked by Zentri Verify</title></head><body><h1>Blocked by Zentri Verify</h1><p>This page did not match a signed, publicly logged release. Open the Zentri Verify shield in your toolbar for details.</p></body></html>",
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Blocked by ${PRODUCT_NAME}</title></head><body><h1>Blocked by ${PRODUCT_NAME}</h1><p>This page did not match a signed, publicly logged release. Open the ${PRODUCT_NAME} shield in your toolbar for details.</p></body></html>`,
 );
-const BLOCKED_TEXT_STUB = utf8ToBytes("/* Blocked by Zentri Verify */\n");
+const BLOCKED_TEXT_STUB = utf8ToBytes(`/* Blocked by ${PRODUCT_NAME} */\n`);
 const BLOCKED_EMPTY_STUB = new Uint8Array(0);
 
 export const MAX_FILTERED_RESPONSE_BYTES = 32 * 1024 * 1024; // 32 MiB cap

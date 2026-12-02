@@ -43,6 +43,9 @@ import { chromium } from "playwright-core";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..", "..");
+const PRODUCT_NAME = JSON.parse(
+  readFileSync(path.join(ROOT, "vendor", "ky-ui", "brand-build.json"), "utf8"),
+).products.kyverify.title;
 const EXT_DIR = path.join(ROOT, "dist", "chrome");
 
 if (!existsSync(path.join(EXT_DIR, "manifest.json"))) {
@@ -290,7 +293,7 @@ try {
   const prodProfileDir = path.join(workDir, "prof-prod");
   const prod = await launchChromiumWithExt(prodProfileDir, EXT_DIR);
   activeContext = prod.ctx;
-  console.log(`Loaded Zentri Verify MV3 service worker: ${prod.extId}`);
+  console.log(`Loaded ${PRODUCT_NAME} MV3 service worker: ${prod.extId}`);
 
   // 1. Verify popup, mismatch, and settings extension pages render with zero errors.
   for (const uiFile of ["ui/popup.html", "ui/mismatch.html", "ui/settings.html"]) {
@@ -305,7 +308,7 @@ try {
     });
     await page.waitForTimeout(300);
     const title = await page.title();
-    assert.ok(title.includes("Zentri Verify"), `${uiFile} title missing display name: ${title}`);
+    assert.ok(title.includes(PRODUCT_NAME), `${uiFile} title missing display name: ${title}`);
     assert.deepEqual(errors, [], `${uiFile} produced console/page errors: ${errors.join("; ")}`);
     await page.close();
   }
@@ -614,7 +617,7 @@ try {
   assert.equal(e2eResult.readyStatus?.sequence, 42);
   assert.equal(
     e2eResult.readyStatus?.noticeCopy,
-    "Scripts verified by Zentri Verify. Check the shield in your toolbar.",
+    `Scripts verified by ${PRODUCT_NAME}. Check the shield in your toolbar.`,
   );
   assert.equal(e2eResult.portStatus?.ok, true);
   assert.equal(e2eResult.portStatus?.status?.verified, true);

@@ -45,8 +45,8 @@
       "type": "string"
     },
     "zentri_reports": {
-      "title": "Zentri security mismatch reports",
-      "description": "Set to \"off\" to disable the opt-in Zentri security report option. Managed policy cannot force reports to Zentri on.",
+      "title": "{{suite}} security mismatch reports",
+      "description": "Set to \"off\" to disable the opt-in {{suite}} security report option. Managed policy cannot force reports to {{suite}} on.",
       "type": "string",
       "enum": ["off"]
     }

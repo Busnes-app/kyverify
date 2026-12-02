@@ -1,5 +1,5 @@
 /**
- * Reproducible build script for Zentri Verify (KyVerify).
+ * Reproducible build script for Krotri Verify (KyVerify).
  *
  * Outputs:
  *   <outDir>/chrome/            unpacked Chrome MV3 extension
@@ -15,6 +15,9 @@
  *   no source maps, no timestamps.
  * - SOURCE_DATE_EPOCH from environment or latest git commit timestamp.
  * - Sorted zip entries with fixed permissions (0644) and UTC DOS mtime.
+ *
+ * Display names come from ky-ui's vendor/ky-ui/brand-build.json: the manifest and UI HTML
+ * carry {{suite}}, {{<product>}} and {{<product>.short}} tokens that fillBrand replaces.
  */
 
 import { execFileSync } from "node:child_process";
@@ -45,6 +48,23 @@ function resolveSourceDateEpoch() {
     // Fall back to fixed epoch if git metadata is unavailable (e.g. tarball build).
   }
   return 1795910400; // 2026-11-29T00:00:00Z
+}
+
+const BRAND = JSON.parse(readFileSync(path.join(ROOT, "vendor", "ky-ui", "brand-build.json"), "utf8"));
+
+const HTML_ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+const escapeHtml = (value) => value.replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]);
+
+/** Replaces brand tokens with ky-ui names; throws on an unknown or malformed token. */
+export function fillBrand(text, brand = BRAND, escape = (value) => value) {
+  const out = text.replace(/\{\{([a-z-]+)(\.short)?\}\}/g, (token, id, short) => {
+    if (id === "suite" && !short) return escape(brand.suite);
+    const product = Object.hasOwn(brand.products, id) ? brand.products[id] : undefined;
+    if (!product) throw new Error(`Unknown brand token ${token}`);
+    return escape(short ? product.manifest.short_name : product.title);
+  });
+  if (out.includes("{{")) throw new Error(`Unreplaced brand token in: ${text}`);
+  return out;
 }
 
 function sha256Hex(buffer) {
@@ -85,6 +105,7 @@ export async function buildAll(options = {}) {
 
   const baseManifest = JSON.parse(
     readFileSync(path.join(ROOT, "manifests", "base.json"), "utf8"),
+    (_key, value) => (typeof value === "string" ? fillBrand(value) : value),
   );
   baseManifest.version = version;
 
@@ -138,12 +159,19 @@ export async function buildAll(options = {}) {
     "ui/popup.html",
     "ui/mismatch.html",
     "ui/settings.html",
-  ].map((rel) => ({
-    rel,
-    data: readFileSync(path.join(ROOT, "src", rel)),
-  }));
+  ].map((rel) => {
+    const data = readFileSync(path.join(ROOT, "src", rel));
+    return {
+      rel,
+      data: rel.endsWith(".html") ? Buffer.from(fillBrand(data.toString("utf8"), BRAND, escapeHtml)) : data,
+    };
+  });
 
-  const managedSchema = readFileSync(path.join(ROOT, "manifests", "managed_schema.json"));
+  const managedSchema = fillBrand(
+    readFileSync(path.join(ROOT, "manifests", "managed_schema.json"), "utf8"),
+    BRAND,
+    (value) => JSON.stringify(value).slice(1, -1),
+  );
   const checksumLines = [];
 
   for (const target of targets) {

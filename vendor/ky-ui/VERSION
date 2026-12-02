@@ -1,0 +1,10 @@
+{
+  "version": "0.15.0",
+  "source": "https://github.com/Busnes-app/ky-ui",
+  "files": {
+    "brand.json": "0a6a39ebbd06c84137c2dc1a396a513cdc65c238d5ce47bef75e88920bc5b5ee",
+    "check-brand.mjs": "e3adf2e3929e388e5e533a9e4bf31d2ec026eb5303d4d6391842c57458248671",
+    "check-vendor.mjs": "1fdca377e486e52d9e660893ebfc2f1a90ddb6578eca24d8f844bb5485f3e053",
+    "brand-build.json": "52c1a219987b1e5b515da09ae3f4fd9d141073f800062f57b75c3cbf9dd49265"
+  }
+}

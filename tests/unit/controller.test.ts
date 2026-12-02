@@ -6,6 +6,7 @@ import {
   MANIFEST_RETRY_INTERVAL_MS,
   MAX_CACHED_ENVELOPES_PER_CHANNEL,
 } from "../../src/background/controller.js";
+import { PRODUCT_NAME } from "../../src/config/brand.js";
 import { extractHttpsOrigin, originToMatchPattern } from "../../src/config/origins.js";
 import { bytesToBase64, bytesToUtf8, toBufferSource, utf8ToBytes } from "../../src/core/bytes.js";
 import { deriveX25519KeyPair } from "../../src/core/hpke.js";
@@ -93,7 +94,7 @@ function createFakeExtensionApi(options: {
   const api: WebExtensionApi = {
     runtime: {
       id: "ext-test-id",
-      getManifest: () => ({ version: "0.1.0", name: "Zentri Verify" }),
+      getManifest: () => ({ version: "0.1.0", name: PRODUCT_NAME }),
       getURL: (p: string) => `chrome-extension://ext-test-id/${p}`,
       sendMessage: async () => null,
       connect: () => {
@@ -745,7 +746,7 @@ test("Firefox preserves CSP enforcement and stubs tampered HTML for oversized en
 
   assert.equal(rec.closed, true);
   const writtenText = bytesToUtf8(rec.chunks[0] ?? new Uint8Array(0));
-  assert.ok(writtenText.includes("Blocked by Zentri Verify"));
+  assert.ok(writtenText.includes(`Blocked by ${PRODUCT_NAME}`));
   assert.equal(writtenText.includes("steal()"), false);
   assert.equal(fake.badgeByTab.get(9), "!");
 });
@@ -961,7 +962,7 @@ test("Firefox defers interception until enrollment loads and blocks tampered HTM
   assert.ok(cspVal && !cspVal.includes("unsafe-inline"));
   assert.equal(filterRec.closed, true);
   const written = bytesToUtf8(filterRec.chunks[0] ?? new Uint8Array(0));
-  assert.ok(written.includes("Blocked by Zentri Verify"));
+  assert.ok(written.includes(`Blocked by ${PRODUCT_NAME}`));
   assert.equal(written.includes("evilStartup"), false);
 });
 
@@ -1682,7 +1683,7 @@ test("Firefox blocks obsolete response if rollback floor advances during async S
 
     assert.equal(rec.closed, true);
     const written = bytesToUtf8(rec.chunks[0] ?? new Uint8Array(0));
-    assert.ok(written.includes("Blocked by Zentri Verify"));
+    assert.ok(written.includes(`Blocked by ${PRODUCT_NAME}`));
     assert.equal(written.includes("old-release-40"), false);
 
     const hello = (await controller.handleMessage(
@@ -1838,7 +1839,7 @@ test("respond-zentri-report merges into live record so concurrent enterpriseSent
   await enterpriseStarted;
   assert.ok(notifiedRecordId);
 
-  // User starts sending the Zentri report BEFORE enterprise delivery completes
+  // User starts sending the Krotri report BEFORE enterprise delivery completes
   // (captures initial record with enterpriseSent=false).
   const zentriPromise = controller.handleMessage(
     {
@@ -1855,7 +1856,7 @@ test("respond-zentri-report merges into live record so concurrent enterpriseSent
   releaseEnterprise();
   await mismatchPromise;
 
-  // Now Zentri report finishes SECOND -> MUST preserve enterpriseSent=true AND set zentriStatus="sent"!
+  // Now Krotri report finishes SECOND -> MUST preserve enterpriseSent=true AND set zentriStatus="sent"!
   releaseZentri();
   await zentriPromise;
 
@@ -1867,7 +1868,7 @@ test("respond-zentri-report merges into live record so concurrent enterpriseSent
   assert.equal(after.record?.zentriStatus, "sent");
 });
 
-test("user Zentri report choice made during slow enterprise delivery is preserved when delivery completes", async () => {
+test("user Krotri report choice made during slow enterprise delivery is preserved when delivery completes", async () => {
   const fx = await makeTestTrustFixture();
   const env = await signTestReleaseEnvelope({
     manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
@@ -1934,7 +1935,7 @@ test("user Zentri report choice made during slow enterprise delivery is preserve
   await enterpriseStarted;
   assert.ok(notifiedRecordId);
 
-  // User declines Zentri report WHILE enterprise delivery is still pending!
+  // User declines Krotri report WHILE enterprise delivery is still pending!
   await controller.handleMessage(
     {
       type: "kyverify:ui:respond-zentri-report",
@@ -2224,7 +2225,7 @@ test("serialized DNR sync publishes metadata strictly from the installed snapsho
   assert.equal(corpCsp, LOCKDOWN_CSP);
 });
 
-test("declining a report during pending enterprise delivery cancels automatic Zentri send under preference=always", async () => {
+test("declining a report during pending enterprise delivery cancels automatic Krotri send under preference=always", async () => {
   const fx = await makeTestTrustFixture();
   const env = await signTestReleaseEnvelope({
     manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
@@ -2337,11 +2338,11 @@ test("declining a report during pending enterprise delivery cancels automatic Ze
   assert.equal(decline1.ok, true);
   assert.equal(decline1.status, "declined");
 
-  // Resume Enterprise delivery -> automatic Zentri send MUST NOT happen!
+  // Resume Enterprise delivery -> automatic Krotri send MUST NOT happen!
   releaseEnterprise1();
   await mismatch1;
 
-  assert.equal(zentriRequests, 0, "declined report must NEVER be sent to Zentri");
+  assert.equal(zentriRequests, 0, "declined report must NEVER be sent to Krotri");
   const rec1 = (await controller.handleMessage(
     { type: "kyverify:ui:get-mismatch", id: id1 },
     { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
@@ -2349,7 +2350,7 @@ test("declining a report during pending enterprise delivery cancels automatic Ze
   assert.equal(rec1.record?.enterpriseSent, true);
   assert.equal(rec1.record?.zentriStatus, "declined");
 
-  // Case 2: If automatic Zentri dispatch is ALREADY in flight when decline arrives, controller MUST NOT confirm local-only!
+  // Case 2: If automatic Krotri dispatch is ALREADY in flight when decline arrives, controller MUST NOT confirm local-only!
   const mismatch2 = controller.handleMessage(
     { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "/already-flying.js" },
     {
@@ -2471,7 +2472,7 @@ test("Chrome withholds verification when rollback floor and DNR advance between 
   assert.equal(hello.verified, false);
 });
 
-test("concurrent Zentri report sends serialize rate-limit checks and history updates", async () => {
+test("concurrent Krotri report sends serialize rate-limit checks and history updates", async () => {
   const fx = await makeTestTrustFixture();
   const env = await signTestReleaseEnvelope({
     manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
@@ -3077,7 +3078,7 @@ test("unsuccessful manifest refreshes obey bounded retry cooldown while allowing
   assert.ok(fetchCount > afterForcedFetches);
 });
 
-test("get-mismatch reports zentriPending=true after enterprise delivery finishes until queued Zentri send completes", async () => {
+test("get-mismatch reports zentriPending=true after enterprise delivery finishes until queued Krotri send completes", async () => {
   const fx = await makeTestTrustFixture();
   const env = await signTestReleaseEnvelope({
     manifest: await makeTestManifest({ sequence: 42, min_sequence: 39 }),
@@ -3158,7 +3159,7 @@ test("get-mismatch reports zentriPending=true after enterprise delivery finishes
   await zentriStarted;
   assert.ok(notifiedId);
 
-  // Enterprise delivery has already finished, while Zentri send is still awaiting zentriGate!
+  // Enterprise delivery has already finished, while Krotri send is still awaiting zentriGate!
   const mid = (await controller.handleMessage(
     { type: "kyverify:ui:get-mismatch", id: notifiedId },
     { id: "ext-test-id", url: "chrome-extension://ext-test-id/ui/mismatch.html" },
@@ -3743,7 +3744,7 @@ test("storage failures during mismatch save or rate-history save clean up pendin
   assert.equal(afterSaveFail.enterprisePending, false);
   assert.equal(afterSaveFail.zentriPending, false);
 
-  // 2. Manual Zentri send succeeds at the network, then saveZentriRateHistory throws -> MUST preserve "sent"!
+  // 2. Manual Krotri send succeeds at the network, then saveZentriRateHistory throws -> MUST preserve "sent"!
   failNextRateHistorySave = true;
   const sendResp = (await controller.handleMessage(
     {
@@ -4977,7 +4978,7 @@ test("Firefox coordinates refresh and header/body policy snapshots so v2 HTML is
 
   assert.equal(rec1.closed, true);
   const written1 = bytesToUtf8(rec1.chunks[0] ?? new Uint8Array(0));
-  assert.ok(written1.includes("Blocked by Zentri Verify"), "v2 HTML must be stubbed under v1 CSP");
+  assert.ok(written1.includes(`Blocked by ${PRODUCT_NAME}`), "v2 HTML must be stubbed under v1 CSP");
   assert.equal(written1.includes("ff-v2"), false);
 
   const hello1 = (await controller.handleMessage(
@@ -5614,7 +5615,7 @@ test("Firefox closes filter with blocked stub and records mismatch if SHA-384 di
 
     assert.equal(rec.closed, true, "filter must close instead of stalling on digest error");
     const written = bytesToUtf8(rec.chunks[0] ?? new Uint8Array(0));
-    assert.ok(written.includes("Blocked by Zentri Verify"));
+    assert.ok(written.includes(`Blocked by ${PRODUCT_NAME}`));
     assert.equal(written.includes("ff-digest-reject"), false);
     assert.equal(fake.badgeByTab.get(115), "!");
   } finally {

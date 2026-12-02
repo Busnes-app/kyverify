@@ -1,9 +1,10 @@
 /**
- * Ky web app identifiers, built-in hosted Zentri origins, and strict HTTPS
+ * Ky web app identifiers, built-in hosted Krotri origins, and strict HTTPS
  * origin normalization.
  */
 
 import { hasControlChars } from "../core/bytes.js";
+import { productTitle } from "./brand.js";
 
 export const KY_APPS = [
   "kydrive-web",
@@ -15,10 +16,10 @@ export const KY_APPS = [
 export type KyAppId = (typeof KY_APPS)[number];
 
 export const KY_APP_LABELS: Readonly<Record<KyAppId, string>> = {
-  "kydrive-web": "KyDrive web",
-  "kypost-web": "KyPost web",
-  "kymessages-web": "KyMessages web",
-  "kynotes-web": "KyNotes web",
+  "kydrive-web": `${productTitle("kydrive")} web`,
+  "kypost-web": `${productTitle("kypost")} web`,
+  "kymessages-web": `${productTitle("kymessage")} web`,
+  "kynotes-web": `${productTitle("kynotes")} web`,
 };
 
 export const RELEASE_CHANNELS = ["stable", "beta"] as const;
@@ -34,8 +35,8 @@ export interface EnrolledOrigin {
 }
 
 /**
- * Built-in origins for the hosted Zentri service (spec §1, §4).
- * "Zentri" appears in user-facing "not verified" copy only on these origins,
+ * Built-in origins for the hosted Krotri service (spec §1, §4).
+ * The suite name appears in user-facing "not verified" copy only on these origins,
  * and steward operations are refused on all of them (spec §6).
  */
 export const BUILTIN_HOSTED_ORIGINS: readonly EnrolledOrigin[] = [

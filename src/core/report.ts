@@ -1,5 +1,5 @@
 /**
- * Mismatch records, minimal opt-in Zentri report construction, URL sanitization,
+ * Mismatch records, minimal opt-in Krotri report construction, URL sanitization,
  * official-release eligibility, and per-browser rate limiting (spec §3, §4, §11).
  */
 
@@ -45,7 +45,7 @@ export interface LocalMismatchRecord {
   readonly resources: readonly MismatchResource[];
   readonly detail: string;
   readonly officialKyRelease: boolean;
-  readonly createdAt: string; // ISO UTC — kept local & for Enterprise only, NEVER sent to Zentri
+  readonly createdAt: string; // ISO UTC — kept local & for Enterprise only, NEVER sent to Krotri
   readonly enterpriseSent: boolean;
   readonly zentriStatus: "not-offered" | "pending-ask" | "sent" | "declined" | "rate-limited" | "failed";
 }
@@ -85,7 +85,7 @@ export interface RateLimitEntry {
  * Strip scheme, host, query string, and fragment from any URL or path string,
  * returning only the pathname starting with `/`.
  * Prevents query strings (tokens/user data) and fragments (KyDrive guest keys)
- * from ever entering a mismatch record or Zentri report (spec §3).
+ * from ever entering a mismatch record or Krotri report (spec §3).
  */
 export function sanitizeResourcePath(rawUrlOrPath: string): string {
   if (rawUrlOrPath.length === 0) {
@@ -119,12 +119,12 @@ export function generateReportId(): string {
 }
 
 /**
- * Determine whether the Zentri report option may be offered for a mismatch (spec §3):
+ * Determine whether the Krotri report option may be offered for a mismatch (spec §3):
  * - NEVER when managed config sets zentri_reports: "off".
  * - NEVER for rollback-below-floor (Enterprise running older release).
  * - Offered when expected release is an official Ky release manifest.
  * - For missing/malformed manifest (no official release to compare with):
- *   offered ONLY on built-in hosted Zentri origins, with sequence = highestSeenSequence.
+ *   offered ONLY on built-in hosted Krotri origins, with sequence = highestSeenSequence.
  */
 export function isEligibleForZentriReport(params: {
   readonly record: LocalMismatchRecord;

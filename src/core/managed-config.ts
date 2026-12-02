@@ -7,7 +7,7 @@
  * - require_unlock_passphrase: boolean (owner Q8)
  * - steward_fingerprint: string (steward spec §10 managed pin)
  * - report_endpoint: string (HTTPS URL for Enterprise mismatch reports)
- * - zentri_reports: "off" (removes Zentri reporting option; NEVER forces it on)
+ * - zentri_reports: "off" (removes Krotri reporting option; NEVER forces it on)
  */
 
 import {
@@ -25,7 +25,7 @@ export interface ManagedConfig {
   readonly require_unlock_passphrase: boolean;
   readonly steward_fingerprint: string | null;
   readonly report_endpoint: string | null;
-  /** Only "off" is valid; managed config can NEVER force Zentri reports on (spec §3). */
+  /** Only "off" is valid; managed config can NEVER force Krotri reports on (spec §3). */
   readonly zentri_reports: "off" | null;
   /** Validation warnings for operator diagnostics (never fail-open). */
   readonly warnings: readonly string[];
@@ -212,7 +212,7 @@ export function parseManagedConfig(raw: unknown): ManagedConfig {
     if (obj["zentri_reports"] === "off") {
       zentriReports = "off";
     } else {
-      // Spec §3: Managed config can't force reports to Zentri without the user's choice.
+      // Spec §3: Managed config can't force reports to Krotri without the user's choice.
       warnings.push('managed.zentri_reports: only "off" is permitted; ignored');
     }
   }
