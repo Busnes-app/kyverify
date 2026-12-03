@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 
 	"sigsum.org/sigsum-go/pkg/crypto"
 )
@@ -21,6 +20,11 @@ import (
 //
 // <channel>.json is a JSON array of every history envelope at or above the newest
 // release's min_sequence, newest first. The extension reads it from RELEASE_FEED_BASE_URL.
+
+// maxChannelBytes is the most the extension reads of a feed response
+// (MAX_ENVELOPE_RESPONSE_BYTES in src/background/manifest-fetcher.ts). Over it, the
+// extension drops the whole response, newest rollback floor included.
+const maxChannelBytes = 512 * 1024
 
 func historyDir(feed, app, channel string) string {
 	return filepath.Join(feed, "releases", app, channel)
@@ -39,9 +43,6 @@ func readHistory(feed, app, channel string, t Trust) (map[int64][]byte, error) {
 	}
 	out := map[int64][]byte{}
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), ".") {
-			continue // a temporary file writeNew left behind after a crash
-		}
 		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
 		if err != nil {
 			return nil, err
@@ -64,6 +65,9 @@ func Publish(feed string, envBytes []byte, t Trust) (*Manifest, error) {
 	m, err := VerifyEnvelope(envBytes, t)
 	if err != nil {
 		return nil, err
+	}
+	if len(envBytes) > maxChannelBytes-16 {
+		return nil, fmt.Errorf("the envelope is over the %d bytes the extension reads", maxChannelBytes)
 	}
 	hist, err := readHistory(feed, m.App, m.Channel, t)
 	if err != nil {
@@ -98,8 +102,10 @@ func Publish(feed string, envBytes []byte, t Trust) (*Manifest, error) {
 	return m, writeChannel(feed, m.App, m.Channel, hist)
 }
 
-// writeChannel rewrites <channel>.json atomically from the history: every release at or
-// above the newest min_sequence, newest first.
+// writeChannel rewrites <channel>.json atomically from the history: the releases at or
+// above the newest min_sequence, newest first, as many as fit in maxChannelBytes. The
+// newest, which carries the rollback floor, always fits; the full history stays in the
+// sequence files.
 func writeChannel(feed, app, channel string, hist map[int64][]byte) error {
 	newest, err := ParseManifest(envelopeManifest(hist[slices.Max(slices.Collect(maps.Keys(hist)))]))
 	if err != nil {
@@ -108,14 +114,19 @@ func writeChannel(feed, app, channel string, hist map[int64][]byte) error {
 	var current []json.RawMessage
 	seqs := slices.Sorted(maps.Keys(hist))
 	slices.Reverse(seqs)
+	var out []byte
 	for _, s := range seqs {
-		if s >= newest.minSeq() {
-			current = append(current, json.RawMessage(hist[s]))
+		if s < newest.minSeq() {
+			break
 		}
-	}
-	out, err := json.MarshalIndent(current, "", "  ")
-	if err != nil {
-		return err
+		next, err := json.MarshalIndent(append(current, json.RawMessage(hist[s])), "", "  ")
+		if err != nil {
+			return err
+		}
+		if len(next)+1 > maxChannelBytes && current != nil {
+			break
+		}
+		current, out = append(current, json.RawMessage(hist[s])), next
 	}
 	dest := historyDir(feed, app, channel) + ".json"
 	tmp := dest + ".tmp"

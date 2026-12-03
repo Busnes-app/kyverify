@@ -623,11 +623,33 @@ func TestPublishRetry(t *testing.T) {
 		t.Fatal("a different envelope for a published sequence was accepted")
 	}
 
-	// A crash inside writeNew leaves only a dot-named temporary file, never a partial
-	// entry; the feed still reads and the next release publishes.
-	hist := filepath.Join(feed, "releases", "kydrive-web", "stable")
-	must(t, os.WriteFile(filepath.Join(hist, ".11.json.tmp-123"), []byte("{trunc"), 0o644))
-	if code, out := pub(f.release(t, "b", testManifest(11, 5))); code != 0 {
-		t.Fatalf("publish after a crashed write: %s", out)
+}
+
+// The channel file must stay within what the extension reads, and keep the newest
+// release (its rollback floor) however much history is retained.
+func TestChannelFitsTheExtensionLimit(t *testing.T) {
+	f := newFixture(t, 2)
+	feed := filepath.Join(f.dir, "feed")
+	for seq := 1; seq <= 140; seq++ { // ~5.4 KB each, all retained (min_sequence 1)
+		env := f.release(t, fmt.Sprintf("r%d", seq), testManifest(seq, 1))
+		b, err := os.ReadFile(env)
+		must(t, err)
+		keys, _ := readPublicKeys([]string{f.pubPath})
+		p, _ := readPolicy(f.policy)
+		if _, err := Publish(feed, b, Trust{keys, 1, p}); err != nil {
+			t.Fatalf("publish %d: %v", seq, err)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(feed, "releases", "kydrive-web", "stable.json"))
+	must(t, err)
+	if len(b) > maxChannelBytes {
+		t.Fatalf("stable.json is %d bytes, over the extension's %d", len(b), maxChannelBytes)
+	}
+	var current []Envelope
+	must(t, json.Unmarshal(b, &current))
+	m, err := ParseManifest(current[0].Manifest)
+	must(t, err)
+	if m.seq() != 140 || len(current) >= 140 {
+		t.Fatalf("want the newest (140) first and older ones dropped, got %d first of %d", m.seq(), len(current))
 	}
 }

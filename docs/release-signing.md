@@ -126,8 +126,9 @@ A public repository, `Busnes-app/kyverify-releases`, separate from every app ser
 extension reads `RELEASE_FEED_BASE_URL/<app>/<channel>.json` (`src/config/pins.ts`).
 
 ```text
-releases/<app>/<channel>.json             what the extension accepts now: every release at or
-                                          above the newest min_sequence, newest first
+releases/<app>/<channel>.json             what the extension accepts now: the releases at or
+                                          above the newest min_sequence, newest first, as many
+                                          as fit in 512 KiB (the most the extension reads)
 releases/<app>/<channel>/<sequence>.json  every envelope ever published (the monitor's list)
 ```
 
