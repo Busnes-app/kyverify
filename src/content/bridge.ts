@@ -1,10 +1,14 @@
 /**
  * Isolated-world document_start content script injected ONLY on enrolled origins
- * in the top frame (allFrames: false) (spec §3, §4, §6).
+ * (spec §3, §4, §6). It runs in every frame of an enrolled document, including the
+ * about:blank frames it creates (Chrome), but subframes only report (1) and (2):
+ * the handshake (4) is top frame only.
  *
  * Responsibilities:
  * 1. Detect any active service worker controller at document_start -> mismatch.
- * 2. Forward any securitypolicyviolation events (path-sanitized) -> mismatch.
+ * 2. Forward any securitypolicyviolation events (path-sanitized) -> mismatch, and
+ *    any same-origin script with an integrity attribute that fails to load: on Chrome
+ *    that is how a changed listed file shows (the browser refuses its bytes).
  * 3. Re-check verification state on bfcache restore (pageshow.persisted).
  * 4. Perform the one-time kyverify:hello -> MessageChannel handshake ONLY when
  *    background confirms this exact document is verified.
@@ -25,12 +29,8 @@ import {
 const PAGE_PORT_NAME = "kyverify-page-bridge";
 
 function initBridge(): void {
-  // Top frame only (defense-in-depth alongside allFrames: false).
-  if (window !== window.top) {
-    return;
-  }
-
   const api = getExtensionApi();
+  const isTopFrame = window === window.top;
 
   let documentViolated = false;
   let activeBgPort: ExtensionPort | null = null;
@@ -68,6 +68,38 @@ function initBridge(): void {
     });
   });
 
+  // A listed script whose bytes changed fails its integrity check without a CSP event.
+  document.addEventListener(
+    "error",
+    (event) => {
+      const el = event.target;
+      if (!(el instanceof HTMLScriptElement) || !el.hasAttribute("integrity") || el.src === "") {
+        return;
+      }
+      let url: URL;
+      try {
+        url = new URL(el.src);
+      } catch {
+        return;
+      }
+      if (url.origin !== window.location.origin) {
+        return;
+      }
+      documentViolated = true;
+      closeBridgePorts();
+      void api.runtime.sendMessage({
+        type: "kyverify:cs:script-blocked",
+        path: sanitizeResourcePath(el.src),
+      });
+    },
+    true,
+  );
+
+  // A subframe (a second realm) reports violations and nothing else.
+  if (!isTopFrame) {
+    return;
+  }
+
   // 3. bfcache restore check (spec §11).
 
   window.addEventListener("pageshow", (event) => {
@@ -97,12 +129,21 @@ function initBridge(): void {
       return;
     }
 
+    // On Firefox the page's object reaches this isolated world through an Xray
+    // wrapper, whose prototype is not this realm's Object.prototype. A structured
+    // clone gives a plain local copy (and refuses anything that isn't plain data).
+    let data: unknown;
+    try {
+      data = structuredClone(event.data);
+    } catch {
+      return;
+    }
     const hello = validatePageWindowMessageEvent({
       isTopFrame: window === window.top,
       eventSourceMatchesWindow: event.source === window,
       eventOrigin: event.origin,
       locationOrigin: window.location.origin,
-      data: event.data,
+      data,
     });
     if (hello === null) {
       return;
@@ -148,7 +189,13 @@ function initBridge(): void {
         });
 
         localPort.onmessage = (portEvent: MessageEvent<unknown>) => {
-          const parsedReq = parsePagePortRequest(portEvent.data);
+          let reqData: unknown;
+          try {
+            reqData = structuredClone(portEvent.data); // Firefox Xray: see the hello above
+          } catch {
+            return;
+          }
+          const parsedReq = parsePagePortRequest(reqData);
           if (parsedReq === null) {
             return;
           }

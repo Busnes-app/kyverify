@@ -87,7 +87,7 @@ export type FirefoxResponseDecision =
       readonly stubBytes: Uint8Array;
     };
 
-function lookupExpectedHash(
+export function lookupExpectedHash(
   manifest: ReleaseManifest,
   resourceType: CheckedResourceType,
   path: string,

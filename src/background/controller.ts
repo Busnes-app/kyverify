@@ -33,7 +33,11 @@ import {
   type SenderContext,
 } from "../core/boundary.js";
 import { getVerifiedNoticeCopy, type SupportedBrowserKind } from "../core/copy.js";
-import { classifyResourceType, isPathListedInManifests } from "../core/firefox-verifier.js";
+import {
+  classifyResourceType,
+  isPathListedInManifests,
+  lookupExpectedHash,
+} from "../core/firefox-verifier.js";
 import { EMPTY_MANAGED_CONFIG, type ManagedConfig } from "../core/managed-config.js";
 import {
   floorKey,
@@ -556,7 +560,7 @@ export class KyVerifyController {
       while (this.contentScriptSyncDirty) {
         this.contentScriptSyncDirty = false;
         const snapshot = new Map(this.grantedEnrolledOrigins);
-        await syncEnrolledContentScripts(this.api, snapshot);
+        await syncEnrolledContentScripts(this.api, snapshot, this.isFirefox);
       }
     })().finally(() => {
       this.contentScriptSyncPromise = null;
@@ -1090,6 +1094,19 @@ export class KyVerifyController {
     return finalRecord;
   }
 
+  /**
+   * On Firefox a document's verdict is keyed by the ID of the main-frame request that
+   * loaded it (firefox-filter.ts), not by the ID newer Firefox versions put on content
+   * script senders. So a Firefox sender is bound to the tab's active document instead.
+   */
+  private ownDocumentIds<T extends { readonly documentId?: string }>(details: T): T {
+    if (!this.isFirefox || details.documentId === undefined) {
+      return details;
+    }
+    const { documentId: _browserDocumentId, ...rest } = details;
+    return rest as T;
+  }
+
   private buildSenderContext(sender: ExtensionMessageSender): SenderContext {
     const senderOrigin =
       sender.origin ??
@@ -1100,7 +1117,7 @@ export class KyVerifyController {
       senderOrigin,
       frameId: sender.frameId,
       tabId: sender.tab?.id,
-      documentId: sender.documentId,
+      documentId: this.ownDocumentIds(sender).documentId,
       requireDocumentId: !this.isFirefox,
     };
   }
@@ -2684,9 +2701,16 @@ export class KyVerifyController {
     // 1. Messages from isolated-world content script on enrolled origins with host permission.
     if (type.startsWith("kyverify:cs:")) {
       const ctx = this.buildSenderContext(sender);
+      // A subframe of an enrolled document (including an about:blank second realm) may
+      // only report a violation; it is charged to the tab's top document.
+      const subframeReport =
+        ctx.frameId !== 0 &&
+        (type === "kyverify:cs:csp-violation" ||
+          type === "kyverify:cs:sw-detected" ||
+          type === "kyverify:cs:script-blocked");
       if (
         ctx.senderId !== ctx.extensionId ||
-        ctx.frameId !== 0 ||
+        (ctx.frameId !== 0 && !subframeReport) ||
         ctx.tabId === undefined ||
         ctx.senderOrigin === undefined ||
         !this.grantedEnrolledOrigins.has(ctx.senderOrigin)
@@ -2694,7 +2718,9 @@ export class KyVerifyController {
         return { ok: false, error: "unauthorized-sender" };
       }
 
-      const docId = ctx.documentId ?? this.verdicts.getActiveDocumentId(ctx.tabId);
+      const docId = subframeReport
+        ? this.verdicts.getActiveDocumentId(ctx.tabId)
+        : (ctx.documentId ?? this.verdicts.getActiveDocumentId(ctx.tabId));
 
       if (type === "kyverify:cs:hello") {
         if ((await this.checkHostPermissionStatus(ctx.senderOrigin)) !== "granted") {
@@ -2725,7 +2751,7 @@ export class KyVerifyController {
           kind: "service-worker-controlled",
           resources: [{ path: sanitizeResourcePath(String(msg["scriptUrl"] ?? "/")) }],
           reason: "page is controlled by a service worker",
-          allowEarlyBeforeCommit: !this.isFirefox && ctx.documentId !== undefined,
+          allowEarlyBeforeCommit: !this.isFirefox && !subframeReport && ctx.documentId !== undefined,
         });
         return { ok: true };
       }
@@ -2740,7 +2766,25 @@ export class KyVerifyController {
           kind: "csp-violation",
           resources: [{ path: blockedPath }],
           reason: `CSP violation in ${directive}`,
-          allowEarlyBeforeCommit: !this.isFirefox && ctx.documentId !== undefined,
+          allowEarlyBeforeCommit: !this.isFirefox && !subframeReport && ctx.documentId !== undefined,
+        });
+        return { ok: true };
+      }
+
+      if (type === "kyverify:cs:script-blocked" && docId !== null) {
+        // The browser refused a listed script's bytes (its integrity no longer matches).
+        const path = sanitizeResourcePath(String(msg["path"] ?? "/"));
+        const expected = (this.verifiedByOrigin.get(ctx.senderOrigin) ?? [])
+          .map((r) => lookupExpectedHash(r.manifest, "script", path))
+          .find((h) => h !== undefined);
+        await this.recordMismatch({
+          tabId: ctx.tabId,
+          documentId: docId,
+          origin: ctx.senderOrigin,
+          kind: "hash-mismatch",
+          resources: [expected !== undefined ? { path, expected } : { path }],
+          reason: "the browser refused a script's bytes (integrity check failed)",
+          allowEarlyBeforeCommit: !this.isFirefox && !subframeReport && ctx.documentId !== undefined,
         });
         return { ok: true };
       }

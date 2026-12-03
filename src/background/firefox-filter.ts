@@ -145,9 +145,12 @@ export function installFirefoxVerifiers(params: {
     resourceType: CheckedResourceType,
   ): void => {
     const isMainFrame = resourceType === "main_frame";
+    // A subresource belongs to the tab's active document, whose verdict is keyed by its
+    // main-frame request. The documentId newer Firefox versions put on a subresource
+    // request names the loaded document instead and matches no verdict.
     const boundDocId = isMainFrame
       ? details.documentId ?? `ff-${details.tabId}-${details.requestId}`
-      : details.documentId ?? params.getActiveDocumentId(details.tabId);
+      : params.getActiveDocumentId(details.tabId);
     if (isMainFrame) {
       params.onMainFrameRequestStart({
         tabId: details.tabId,

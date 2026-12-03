@@ -14,6 +14,7 @@
     "build": "node scripts/build.mjs",
     "test": "node scripts/run-tests.mjs",
     "test:browser": "node tests/browser/chrome-extension.test.mjs",
+    "test:browser:firefox": "node tests/browser/firefox-extension.test.mjs",
     "verify:reproducible": "node scripts/verify-reproducible.mjs",
     "verify:store-compare": "node scripts/compare-store-package.mjs",
     "check:brand": "node vendor/ky-ui/check-vendor.mjs && node vendor/ky-ui/check-brand.mjs src manifests scripts",

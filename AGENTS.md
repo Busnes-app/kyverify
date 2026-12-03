@@ -7,7 +7,7 @@
 ## Ownership
 
 - Manifest verification, RFC 8785 JCS canonicalization, `hybridsig` (ML-DSA-65 + Ed25519), Sigsum v2 offline proofs, CSP base-policy enforcement, HPKE report sealing, and boundary/verdict logic: `src/core/`, `src/config/`, `src/protocol/`.
-- MV3 background verifier (Chrome/Edge DNR, Firefox `filterResponseData` + blocking `onHeadersReceived`, SW/cache clearing, notifications, reporting) and isolated-world content bridge: `src/background/`, `src/content/`.
+- MV3 background verifier (Chrome/Edge DNR, Firefox `filterResponseData` + blocking `onHeadersReceived`, SW/cache clearing, notifications, reporting) and isolated-world content bridge: `src/background/`, `src/content/`. The bridge runs in every frame of an enrolled origin; subframes only report violations, and only the top frame handshakes.
 - Extension UI pages (pop-up, mismatch report page, settings): `src/ui/`.
 - Browser manifests and managed policy schema: `manifests/`.
 - Reproducible build, deterministic zip/icon generators, store package comparison, ky-ui brand sync, and test runner: `scripts/`.
@@ -39,7 +39,9 @@
 - `npm test` — unit and security property suite (`tests/unit/`).
 - `npm run verify:reproducible` — proves two independent clean builds are byte-identical.
 - `cd release && gofmt -l . && go vet ./... && go test -race -count=1 ./...` — signer, Sigsum submit, feed and log monitor against an in-memory Sigsum log (Go 1.27).
-- `npm run test:browser` — headless Chromium MV3 extension and DNR enforcement test (`tests/browser/chrome-extension.test.mjs`).
+- `npm run test:browser` — headless Chromium MV3 extension test: DNR enforcement, the 16-kind substituted-page matrix, changed files, service worker, cache and back-forward (`tests/browser/chrome-extension.test.mjs`).
+- `npm run test:browser:firefox` — headless desktop Firefox over geckodriver: `filterResponseData` on every response type, handshake and port (`tests/browser/firefox-extension.test.mjs`; set `FIREFOX_BIN` and `GECKODRIVER` if not on `PATH`).
+- Which test proves which §11 gate, per browser, and what is unproven: `docs/gates.md`. Keep it current when a gate test changes.
 
 ## Child DOX Index
 

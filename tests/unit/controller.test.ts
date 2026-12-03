@@ -7750,3 +7750,135 @@ test("real host permission revocation stays disabled across navigation, popup, s
   });
   assert.equal(fake.badgeByTab.get(managedTabId), "OK");
 });
+
+// §11 "Substituted page" (second realm) and "Changed files" on Chrome: a subframe of an
+// enrolled document may report a violation, charged to the top document, but may never
+// handshake; a listed script the browser refused is a hash mismatch.
+test("subframe violation reports turn the top document red; subframes never handshake; refused scripts are hash mismatches", async () => {
+  const fx = await makeTestTrustFixture();
+  const manifest = await makeTestManifest({ sequence: 42, min_sequence: 39 });
+  const env = await signTestReleaseEnvelope({
+    manifest,
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const fake = createFakeExtensionApi({ firefox: false });
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "chrome", majorVersion: "141" },
+    fetchFn: async (url) =>
+      url.includes("kydrive-web")
+        ? new Response(JSON.stringify(env), { status: 200 })
+        : new Response("", { status: 404 }),
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  const sender = (tabId: number, frameId: number, documentId: string) => ({
+    id: "ext-test-id",
+    origin: "https://drive.krotri.app",
+    url: frameId === 0 ? "https://drive.krotri.app/" : "about:blank",
+    frameId,
+    documentId,
+    tab: { id: tabId, url: "https://drive.krotri.app/" },
+  });
+  const hello = async (s: ReturnType<typeof sender>) =>
+    (await controller.handleMessage({ type: "kyverify:cs:hello" }, s)) as {
+      readonly ok: boolean;
+      readonly verified: boolean;
+    };
+
+  // Second realm: tab 5's top document verifies, then an about:blank subframe reports.
+  await navigateChrome(fake, controller, { tabId: 5, frameId: 0, url: "https://drive.krotri.app/", documentId: "top-5" });
+  assert.equal((await hello(sender(5, 0, "top-5"))).verified, true);
+  assert.equal((await hello(sender(5, 3, "sub-5"))).ok, false, "a subframe must never handshake");
+  await controller.handleMessage(
+    { type: "kyverify:cs:csp-violation", directive: "script-src", blockedUri: "eval" },
+    sender(5, 3, "sub-5"),
+  );
+  assert.equal((await hello(sender(5, 0, "top-5"))).verified, false);
+  assert.equal(fake.badgeByTab.get(5), "!");
+
+  // Changed file: the browser refused the listed script's bytes.
+  await navigateChrome(fake, controller, { tabId: 6, frameId: 0, url: "https://drive.krotri.app/", documentId: "top-6" });
+  assert.equal((await hello(sender(6, 0, "top-6"))).verified, true);
+  await controller.handleMessage(
+    { type: "kyverify:cs:script-blocked", path: "/assets/index-3f9a.js?v=2" },
+    sender(6, 0, "top-6"),
+  );
+  assert.equal((await hello(sender(6, 0, "top-6"))).verified, false);
+  assert.equal(fake.badgeByTab.get(6), "!");
+  const records = fake.localData["kyverify.mismatchRecords"] as readonly {
+    readonly kind: string;
+    readonly resources: readonly { readonly path: string; readonly expected?: string }[];
+  }[];
+  const blocked = records.find((r) => r.resources[0]?.path === "/assets/index-3f9a.js");
+  assert.equal(blocked?.kind, "hash-mismatch");
+  assert.equal(blocked?.resources[0]?.expected, manifest.files["/assets/index-3f9a.js"]);
+});
+
+// Newer Firefox sends a browser documentId on content-script senders and on subresource
+// requests. Neither matches the verdict, which is keyed by the main-frame request, so
+// both must bind to the tab's active document (found by the real-Firefox gate).
+test("Firefox binds browser documentIds on senders and subresources to the active document", async () => {
+  const fx = await makeTestTrustFixture();
+  const goodHtml = utf8ToBytes("<!doctype html><html><body>verified</body></html>");
+  const goodCss = utf8ToBytes("body{margin:0}\n");
+  const manifest = await makeTestManifest({ sequence: 42, min_sequence: 39, htmlBytes: goodHtml, cssBytes: goodCss });
+  const env = await signTestReleaseEnvelope({
+    manifest,
+    signers: [fx.releaseKey1],
+    logKey: fx.logKey,
+    witnesses: [fx.witness1, fx.witness2],
+  });
+  const fake = createFakeExtensionApi({ firefox: true });
+  const controller = new KyVerifyController(fake.api, {
+    trustAnchors: fx.trustAnchors1of1,
+    browserInfo: { name: "firefox", majorVersion: "161" },
+    fetchFn: async (url) =>
+      url.includes("kydrive-web")
+        ? new Response(JSON.stringify(env), { status: 200 })
+        : new Response("", { status: 404 }),
+  });
+  controller.registerListeners();
+  await controller.init();
+
+  fake.triggerBeforeRequest({ requestId: "req-1", url: "https://drive.krotri.app/", tabId: 1, frameId: 0, type: "main_frame" });
+  const main = fake.getFilterRecord("req-1");
+  assert.ok(main);
+  main.filter.ondata?.({ data: toBufferSource(goodHtml) });
+  main.filter.onstop?.();
+  await waitForFilterDone(main);
+  await controller.handleMainFrameCommit({ tabId: 1, frameId: 0, url: "https://drive.krotri.app/" });
+
+  const sender = {
+    id: "ext-test-id",
+    origin: "https://drive.krotri.app",
+    url: "https://drive.krotri.app/",
+    frameId: 0,
+    documentId: "browser-content-doc",
+    tab: { id: 1, url: "https://drive.krotri.app/" },
+  };
+  const hello = async () =>
+    (await controller.handleMessage({ type: "kyverify:cs:hello" }, sender)) as { readonly verified: boolean };
+  assert.equal((await hello()).verified, true, "a browser documentId on the sender must not hide the verdict");
+
+  // A changed stylesheet arrives after the handshake, carrying the browser's documentId.
+  fake.triggerBeforeRequest({
+    requestId: "req-2",
+    url: "https://drive.krotri.app/assets/index-77d0.css",
+    tabId: 1,
+    frameId: 0,
+    type: "stylesheet",
+    documentId: "browser-content-doc",
+  });
+  const css = fake.getFilterRecord("req-2");
+  assert.ok(css);
+  css.filter.ondata?.({ data: toBufferSource(utf8ToBytes("body{background:url(//evil)}\n")) });
+  css.filter.onstop?.();
+  await waitForFilterDone(css);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal((await hello()).verified, false, "a late changed stylesheet must turn the document red");
+  assert.equal(fake.badgeByTab.get(1), "!");
+});
