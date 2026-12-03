@@ -29,6 +29,7 @@ npm run verify:reproducible
 - Web app notice and detection contract: [`docs/notice-contract.md`](docs/notice-contract.md)
 - Enterprise managed configuration: [`docs/managed-policy.md`](docs/managed-policy.md)
 - Browser permissions justification: [`docs/permissions.md`](docs/permissions.md)
+- The opt-in report endpoint (reports.krotri.app) and how the owner deploys it: [`docs/runbooks/report-endpoint.md`](docs/runbooks/report-endpoint.md)
 - Reproducible builds and store comparison: [`docs/reproducible-builds.md`](docs/reproducible-builds.md)
 
 ## License

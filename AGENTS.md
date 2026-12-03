@@ -12,6 +12,7 @@
 - Browser manifests and managed policy schema: `manifests/`.
 - Reproducible build, deterministic zip/icon generators, store package comparison, ky-ui brand sync, and test runner: `scripts/`.
 - Vendored ky-ui brand files (never edit by hand): `vendor/ky-ui/`.
+- The opt-in report endpoint `kyverify-reports` (reports.krotri.app; Go, standard library only) and its owner runbook: `reports/`, `docs/runbooks/report-endpoint.md`. It shares nothing with the app servers and keeps no IP addresses (see the runbook).
 - Design spec and contracts: `docs/`.
 
 ## Local Contracts
@@ -36,6 +37,7 @@
 - `npm run build` — reproducible Chrome, Edge, and Firefox MV3 builds plus `SHA256SUMS`.
 - `npm test` — unit and security property suite (`tests/unit/`).
 - `npm run verify:reproducible` — proves two independent clean builds are byte-identical.
+- `cd reports && gofmt -l . && go vet ./... && go test -race -count=1 ./...` — report endpoint (Go 1.27). `testdata/sealed-report.json` is sealed by the extension's own code: regenerate it with `node scripts/gen-report-vector.mjs "$PWD"` after a change to the payload or the seal.
 - `npm run test:browser` — headless Chromium MV3 extension and DNR enforcement test (`tests/browser/chrome-extension.test.mjs`).
 
 ## Child DOX Index

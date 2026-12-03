@@ -1,0 +1,269 @@
+package main
+
+import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Server is the report endpoint (design §3, §10 item 8). What it keeps:
+//
+//   - no access log and no IP address. The rate limiter keys each client by an HMAC of
+//     its IP under a random key held only in memory and replaced every 24 hours, so a
+//     hash can't be tied back to an IP once its key is gone;
+//   - the day's count of distinct senders per release and path, computed from those
+//     hashes and written when the key rotates, never the hashes themselves;
+//   - reports, one JSON line each in reports-YYYY-MM-DD.jsonl (the day it arrived; no
+//     time of day), for 90 days. Then only counts per app, release and kind remain
+//     (aggregate.json).
+//
+// Every well-formed report gets the same 202 and an empty body, whether it was stored,
+// dropped as unknown, a duplicate or over a limit, so the endpoint is no oracle (§9).
+type Server struct {
+	Keys       []reportKey
+	Data       string // directory for reports, sender counts and the aggregate
+	Feed       string // release feed checkout
+	PerIPDay   int    // reports accepted per client IP hash per key period
+	IPHeader   string // header carrying the client IP from the TLS proxy, or "" for RemoteAddr
+	Now        func() time.Time
+	FeedReload time.Duration // how often to reread the feed
+
+	mu         sync.Mutex
+	releases   Releases
+	releasesAt time.Time
+	ipKey      []byte
+	ipKeyAt    time.Time
+	perIP      map[string]int
+	senders    map[string]map[string]bool // release/path -> distinct IP hashes
+	seenIDs    map[string]bool            // report IDs this key period, to drop retries
+	retainedAt time.Time
+}
+
+const (
+	keyPeriod = 24 * time.Hour
+	retention = 90 * 24 * time.Hour
+)
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/v1/report" {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "", http.StatusMethodNotAllowed)
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxSealedBody))
+	if err != nil {
+		http.Error(w, "", http.StatusRequestEntityTooLarge)
+		return
+	}
+	p, err := openReport(body, s.Keys)
+	if err != nil {
+		http.Error(w, "", http.StatusBadRequest)
+		return
+	}
+	if err := s.accept(p, s.clientIP(r)); err != nil {
+		// A storage failure is the operator's problem, not the sender's; say nothing.
+		fmt.Fprintln(os.Stderr, "kyverify-reports: storing a report failed:", err)
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func (s *Server) clientIP(r *http.Request) string {
+	if s.IPHeader != "" {
+		return strings.TrimSpace(r.Header.Get(s.IPHeader))
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// accept applies the release check, the per-IP-hash limit and deduplication, then
+// stores the report.
+func (s *Server) accept(p *Payload, ip string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.Now()
+	if err := s.rotate(now); err != nil {
+		return err
+	}
+	if err := s.reloadReleases(now); err != nil {
+		return err
+	}
+	if !s.releases.matches(p) || s.seenIDs[p.ReportID] {
+		return nil
+	}
+	mac := hmac.New(sha256.New, s.ipKey)
+	mac.Write([]byte(ip))
+	ipHash := string(mac.Sum(nil))
+	if s.perIP[ipHash] >= s.PerIPDay {
+		return nil
+	}
+	s.perIP[ipHash]++
+	s.seenIDs[p.ReportID] = true
+	for _, res := range p.Resources {
+		k := releaseKey(p.App, p.Channel, p.Sequence) + " " + res.Path
+		if s.senders[k] == nil {
+			s.senders[k] = map[string]bool{}
+		}
+		s.senders[k][ipHash] = true
+	}
+	return s.appendReport(now, p)
+}
+
+// rotate replaces the IP key every 24 hours. Before the old key goes, the distinct
+// sender counts it produced are written out and the hashes dropped.
+func (s *Server) rotate(now time.Time) error {
+	if s.ipKey != nil && now.Sub(s.ipKeyAt) < keyPeriod {
+		return nil
+	}
+	if s.ipKey != nil {
+		if err := s.writeSenderCounts(); err != nil {
+			return err
+		}
+	}
+	s.ipKey = make([]byte, 32)
+	if _, err := rand.Read(s.ipKey); err != nil {
+		return err
+	}
+	s.ipKeyAt, s.perIP, s.senders, s.seenIDs = now, map[string]int{}, map[string]map[string]bool{}, map[string]bool{}
+	return nil
+}
+
+func (s *Server) reloadReleases(now time.Time) error {
+	if s.releases != nil && now.Sub(s.releasesAt) < s.FeedReload {
+		return nil
+	}
+	r, err := loadReleases(s.Feed)
+	if err != nil {
+		return err
+	}
+	s.releases, s.releasesAt = r, now
+	return nil
+}
+
+func day(t time.Time) string { return t.UTC().Format("2006-01-02") }
+
+func (s *Server) appendReport(now time.Time, p *Payload) error {
+	line, err := json.Marshal(struct {
+		Day string `json:"received_day"`
+		*Payload
+	}{day(now), p})
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(s.Data, "reports-"+day(now)+".jsonl"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(append(line, '\n')); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+func (s *Server) writeSenderCounts() error {
+	if len(s.senders) == 0 {
+		return nil
+	}
+	counts := map[string]int{}
+	for k, set := range s.senders {
+		counts[k] = len(set)
+	}
+	b, _ := json.MarshalIndent(counts, "", "  ")
+	name := filepath.Join(s.Data, fmt.Sprintf("senders-%s-%d.json", day(s.ipKeyAt), s.ipKeyAt.Unix()))
+	return os.WriteFile(name, append(b, '\n'), 0o600)
+}
+
+// Flush writes the current sender counts; call it on shutdown.
+func (s *Server) Flush() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.writeSenderCounts()
+}
+
+// Retain folds report and sender-count files older than 90 days into aggregate.json
+// (counts per app, channel, sequence and kind) and deletes them.
+func (s *Server) Retain() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cutoff := day(s.Now().Add(-retention))
+	aggPath := filepath.Join(s.Data, "aggregate.json")
+	agg := map[string]int{}
+	if b, err := os.ReadFile(aggPath); err == nil {
+		if err := json.Unmarshal(b, &agg); err != nil {
+			return fmt.Errorf("aggregate.json: %w", err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	old, err := s.filesBefore(cutoff)
+	if err != nil || len(old) == 0 {
+		return err
+	}
+	for _, f := range old {
+		if !strings.HasPrefix(filepath.Base(f), "reports-") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return err
+		}
+		for line := range strings.Lines(string(b)) {
+			var p Payload
+			if json.Unmarshal([]byte(line), &p) == nil {
+				agg[releaseKey(p.App, p.Channel, p.Sequence)+" "+p.Kind]++
+			}
+		}
+	}
+	b, _ := json.MarshalIndent(agg, "", "  ")
+	tmp := aggPath + ".tmp"
+	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, aggPath); err != nil {
+		return err
+	}
+	for _, f := range old {
+		if err := os.Remove(f); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// filesBefore lists report and sender-count files whose day is before cutoff.
+func (s *Server) filesBefore(cutoff string) ([]string, error) {
+	var out []string
+	for _, pattern := range []string{"reports-*.jsonl", "senders-*.json"} {
+		files, err := filepath.Glob(filepath.Join(s.Data, pattern))
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range files {
+			name := strings.TrimPrefix(strings.TrimPrefix(filepath.Base(f), "reports-"), "senders-")
+			if len(name) >= 10 && name[:10] < cutoff {
+				out = append(out, f)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
