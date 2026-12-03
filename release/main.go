@@ -228,7 +228,7 @@ func dispatch(ctx context.Context, cmd string, args []string, out io.Writer) err
 		}
 		alarms, err := Monitor(ctx, t, known, state, func(u string) client.Config {
 			return client.Config{URL: u, UserAgent: "kyverify-release monitor"}
-		})
+		}, time.Now())
 		if err != nil {
 			return err
 		}

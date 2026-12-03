@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"sigsum.org/sigsum-go/pkg/client"
 	"sigsum.org/sigsum-go/pkg/crypto"
@@ -21,6 +22,11 @@ import (
 // feed. A leaf with no matching release means the key signed something nobody published.
 
 const monitorBatch = 512
+
+// maxCosignatureAge bounds how old the witness cosignatures on a tree head may be. A log
+// that stalls the monitor on an old, validly cosigned head could otherwise hide every
+// later leaf; witnesses cosign far more often than this.
+const maxCosignatureAge = 12 * time.Hour
 
 // logState is where the last run stopped, per log key hash (hex).
 type logState struct {
@@ -38,7 +44,7 @@ type Alarm struct {
 // Monitor scans every log in the policy from the saved state to its current cosigned
 // tree head. It returns alarms for unknown release-key leaves; an error means the log
 // misbehaved or could not be read, which is an alarm of its own.
-func Monitor(ctx context.Context, t Trust, known map[crypto.Hash]string, state map[string]logState, httpLog func(url string) client.Config) ([]Alarm, error) {
+func Monitor(ctx context.Context, t Trust, known map[crypto.Hash]string, state map[string]logState, httpLog func(url string) client.Config, now time.Time) ([]Alarm, error) {
 	var alarms []Alarm
 	submit := t.submitKeys()
 	logs, err := monitoredLogs(t.Policy)
@@ -53,8 +59,8 @@ func Monitor(ctx context.Context, t Trust, known map[crypto.Hash]string, state m
 		if err != nil {
 			return nil, fmt.Errorf("log %s: %w", name, err)
 		}
-		if err := t.Policy.VerifyCosignedTreeHead(&keyHash, &cth); err != nil {
-			return nil, fmt.Errorf("log %s: tree head: %w", name, err)
+		if err := t.Policy.VerifyCosignedTreeHead(&keyHash, freshOnly(cth, now)); err != nil {
+			return nil, fmt.Errorf("log %s: tree head without a fresh witness quorum (cosigned within %v): %w", name, maxCosignatureAge, err)
 		}
 		th := cth.TreeHead
 		old := types.NewEmptyTreeHead()
@@ -116,6 +122,20 @@ func monitoredLogs(p *policy.Policy) ([]policy.Entity, error) {
 		return nil, errors.New("the policy names no log to monitor")
 	}
 	return logs, nil
+}
+
+// freshOnly keeps the cosignatures made within maxCosignatureAge of now (and not more
+// than 10 minutes ahead of it), so the quorum check counts only those.
+func freshOnly(cth types.CosignedTreeHead, now time.Time) *types.CosignedTreeHead {
+	fresh := cth
+	fresh.Cosignatures = map[crypto.Hash]types.Cosignature{}
+	oldest, newest := now.Add(-maxCosignatureAge).Unix(), now.Add(10*time.Minute).Unix()
+	for k, cs := range cth.Cosignatures {
+		if ts := int64(cs.Timestamp); ts >= oldest && ts <= newest {
+			fresh.Cosignatures[k] = cs
+		}
+	}
+	return &fresh
 }
 
 func checkConsistent(ctx context.Context, cli *client.Client, old, cur *types.TreeHead) error {

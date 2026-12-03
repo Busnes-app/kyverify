@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -64,6 +65,14 @@ func Publish(feed string, envBytes []byte, t Trust) (*Manifest, error) {
 	if err != nil {
 		return nil, err
 	}
+	if prev, ok := hist[m.seq()]; ok {
+		// A retry of a release whose history entry was written but whose channel file
+		// was not: allowed only for the identical envelope.
+		if !bytes.Equal(prev, envBytes) {
+			return nil, fmt.Errorf("sequence %d is already published with a different envelope", m.seq())
+		}
+		return m, writeChannel(feed, m.App, m.Channel, hist)
+	}
 	if len(hist) > 0 {
 		newest := slices.Max(slices.Collect(maps.Keys(hist)))
 		if m.seq() != newest+1 {
@@ -82,20 +91,34 @@ func Publish(feed string, envBytes []byte, t Trust) (*Manifest, error) {
 		return nil, err
 	}
 	hist[m.seq()] = envBytes
+	return m, writeChannel(feed, m.App, m.Channel, hist)
+}
 
+// writeChannel rewrites <channel>.json atomically from the history: every release at or
+// above the newest min_sequence, newest first.
+func writeChannel(feed, app, channel string, hist map[int64][]byte) error {
+	newest, err := ParseManifest(envelopeManifest(hist[slices.Max(slices.Collect(maps.Keys(hist)))]))
+	if err != nil {
+		return err
+	}
 	var current []json.RawMessage
 	seqs := slices.Sorted(maps.Keys(hist))
 	slices.Reverse(seqs)
 	for _, s := range seqs {
-		if s >= m.minSeq() {
+		if s >= newest.minSeq() {
 			current = append(current, json.RawMessage(hist[s]))
 		}
 	}
 	out, err := json.MarshalIndent(current, "", "  ")
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return m, os.WriteFile(dir+".json", append(out, '\n'), 0o644)
+	dest := historyDir(feed, app, channel) + ".json"
+	tmp := dest + ".tmp"
+	if err := os.WriteFile(tmp, append(out, '\n'), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dest)
 }
 
 func envelopeManifest(b []byte) []byte {

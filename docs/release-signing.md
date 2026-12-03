@@ -111,8 +111,9 @@ go run github.com/Busnes-app/kyverify/release@<kyverify commit> check \
        -release-pub release/trust/release.pub -policy release/trust/sigsum.policy kydrive-web-42.json
      ```
 
-     It refuses a sequence that isn't the next one, a `min_sequence` that goes down, and an
-     existing entry. Commit and push the feed;
+     It refuses a sequence that isn't the next one, a `min_sequence` that goes down, and a
+     different envelope for a sequence already published. Publishing the same envelope
+     again finishes an interrupted publish. Commit and push the feed;
    - at `/.well-known/kyverify/<app>.json` on each app server, for installs without
      egress. Serve `releases/<app>/<channel>.json` from the feed there.
 
@@ -144,7 +145,9 @@ kyverify-release monitor -release-pub release/trust/release.pub \
 
 For every log in the policy it:
 
-- takes the current tree head and requires the witness quorum's cosignatures;
+- takes the current tree head and requires the witness quorum's cosignatures, made within
+  the last 12 hours (a log that stalls the monitor on an old head could hide every later
+  leaf);
 - proves it consistent with where the last run stopped (a log that shrinks or forks fails);
 - reads every new leaf, proving each batch is exactly the log's leaves at those indices;
 - for each leaf signed by a release key, requires its checksum to be a release in the feed.

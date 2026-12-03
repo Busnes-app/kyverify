@@ -20,9 +20,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
 	"sigsum.org/sigsum-go/pkg/api"
+	"sigsum.org/sigsum-go/pkg/client"
 	"sigsum.org/sigsum-go/pkg/crypto"
 	"sigsum.org/sigsum-go/pkg/merkle"
 	"sigsum.org/sigsum-go/pkg/requests"
@@ -55,7 +57,7 @@ func (l *testLog) GetTreeHead(context.Context) (types.CosignedTreeHead, error) {
 	pub := l.signer.Public()
 	cth := types.CosignedTreeHead{SignedTreeHead: sth, Cosignatures: map[crypto.Hash]types.Cosignature{}}
 	for _, w := range l.witnesses {
-		cs, err := th.Cosign(w, types.SigsumCheckpointOrigin(&pub), 1795910400)
+		cs, err := th.Cosign(w, types.SigsumCheckpointOrigin(&pub), uint64(time.Now().Unix()))
 		if err != nil {
 			return types.CosignedTreeHead{}, err
 		}
@@ -575,5 +577,49 @@ func TestMonitorRefusesLogWithoutURL(t *testing.T) {
 	}
 	if code, out := f.run(t, append([]string{"pins"}, f.trustArgs()...)...); code != 1 || !strings.Contains(out, "no URL") {
 		t.Fatalf("pins with an unreachable log: exit %d: %s", code, out)
+	}
+}
+
+// A log that stalls the monitor on an old, validly cosigned tree head must fail it.
+func TestMonitorRejectsStaleTreeHead(t *testing.T) {
+	f := newFixture(t, 2)
+	f.log.addOther(t, 1)
+	keys, err := readPublicKeys([]string{f.pubPath})
+	must(t, err)
+	p, err := readPolicy(f.policy)
+	must(t, err)
+	tr := Trust{keys, 1, p}
+	cfg := func(u string) client.Config { return client.Config{URL: u} }
+	if _, err := Monitor(context.Background(), tr, nil, map[string]logState{}, cfg, time.Now()); err != nil {
+		t.Fatalf("fresh tree head: %v", err)
+	}
+	_, err = Monitor(context.Background(), tr, nil, map[string]logState{}, cfg, time.Now().Add(maxCosignatureAge+time.Hour))
+	if err == nil || !strings.Contains(err.Error(), "fresh") {
+		t.Fatalf("a tree head cosigned more than %v ago must fail the monitor, got %v", maxCosignatureAge, err)
+	}
+}
+
+// A publish interrupted after the history entry is written can be retried with the same
+// envelope; a different envelope for that sequence is refused.
+func TestPublishRetry(t *testing.T) {
+	f := newFixture(t, 2)
+	feed := filepath.Join(f.dir, "feed")
+	pub := func(env string) (int, string) {
+		return f.run(t, append(append([]string{"publish", "-feed", feed}, f.trustArgs()...), env)...)
+	}
+	env := f.release(t, "a", testManifest(10, 5))
+	if code, out := pub(env); code != 0 {
+		t.Fatal(out)
+	}
+	channel := filepath.Join(feed, "releases", "kydrive-web", "stable.json")
+	must(t, os.Remove(channel))
+	if code, out := pub(env); code != 0 {
+		t.Fatalf("retrying the same envelope: %s", out)
+	}
+	if _, err := os.Stat(channel); err != nil {
+		t.Fatal("the retry did not restore the channel file")
+	}
+	if code, _ := pub(f.release(t, "other", testManifest(10, 6))); code == 0 {
+		t.Fatal("a different envelope for a published sequence was accepted")
 	}
 }
