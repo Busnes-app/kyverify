@@ -11,7 +11,8 @@
  *    no handshake. So the filter fires on each enrolled response type.
  * 3. A worker and an unlisted script are refused and turn the tab red.
  *
- * Needs FIREFOX_BIN (or `firefox` on PATH) and GECKODRIVER (or `geckodriver` on PATH).
+ * Needs Firefox where geckodriver finds it (or FIREFOX_BIN, the executable's path) and
+ * GECKODRIVER (or `geckodriver` on PATH).
  * The test build differs from the store build only in its trust anchors, its feed URL and
  * one install-time host permission for the test origin (Firefox can't click a permission
  * prompt headless).
@@ -35,7 +36,8 @@ if (!existsSync(path.join(EXT_DIR, "manifest.json"))) {
   console.error("dist/firefox/manifest.json missing; run npm run build first.");
   process.exit(1);
 }
-const FIREFOX = process.env.FIREFOX_BIN ?? "firefox";
+// geckodriver finds Firefox itself unless FIREFOX_BIN names the executable.
+const FIREFOX = process.env.FIREFOX_BIN;
 const GECKODRIVER = process.env.GECKODRIVER ?? "geckodriver";
 
 const sri = (b) => `sha384-${createHash("sha384").update(b).digest("base64")}`;
@@ -227,7 +229,7 @@ try {
           browserName: "firefox",
           acceptInsecureCerts: true,
           "moz:firefoxOptions": {
-            binary: FIREFOX,
+            ...(FIREFOX !== undefined ? { binary: FIREFOX } : {}),
             args: ["-headless"],
             prefs: {
               "network.dns.localDomains": "drive.selfhosted.test",
