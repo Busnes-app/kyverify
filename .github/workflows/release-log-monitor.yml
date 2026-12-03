@@ -1,0 +1,49 @@
+name: release-log-monitor
+
+# The log monitor (spec §1): every Sigsum leaf a Ky release key logged must be a
+# release in the feed. A failed run is an alarm: the key signed something nobody
+# published. Off until the owner sets the repository variable
+# KYVERIFY_LOG_MONITOR=on after the key ceremony (docs/runbooks/release-key-ceremony.md).
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-log-monitor
+
+jobs:
+  monitor:
+    if: vars.KYVERIFY_LOG_MONITOR == 'on'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Busnes-app/kyverify-releases
+          path: feed
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: release/go.mod
+          cache-dependency-path: release/go.sum
+      # Where the last clean run stopped. Losing it only costs a full rescan.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: monitor-state.json
+          key: release-log-monitor-${{ github.run_id }}
+          restore-keys: release-log-monitor-
+      - name: Compare the log with the published releases
+        working-directory: release
+        run: >-
+          go run . monitor
+          -release-pub trust/release.pub
+          -policy trust/sigsum.policy
+          -feed ../feed
+          -state ../monitor-state.json

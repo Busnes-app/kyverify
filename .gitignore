@@ -7,3 +7,6 @@ dist-*/
 *.xpi
 .DS_Store
 .claude/
+release/kyverify-release
+# A private release key must never be committed (docs/runbooks/release-key-ceremony.md).
+release.key
