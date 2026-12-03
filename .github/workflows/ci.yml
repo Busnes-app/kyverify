@@ -52,3 +52,59 @@ jobs:
         run: npx playwright-core install chromium --with-deps
       - name: Run headless Chromium extension test
         run: npm run test:browser
+
+  # §11 "Firefox": the real desktop Firefox on the runner, driven by geckodriver.
+  firefox-extension-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.22.3"
+          cache: "npm"
+      - name: Install pinned dependencies (no install scripts)
+        run: npm ci --ignore-scripts
+      - name: Build extension
+        run: npm run build
+      - name: Run headless Firefox extension test
+        run: |
+          firefox --version
+          GECKODRIVER="$GECKOWEBDRIVER/geckodriver" npm run test:browser:firefox
+
+  # §11 "Reproducibility": clean builds on two different hosts (x64 and arm64 runners)
+  # must give byte-identical packages.
+  reproducible-build:
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.22.3"
+      - name: Clean build
+        run: |
+          npm ci --ignore-scripts
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) npm run build
+          (cd dist && sha256sum kyverify-*.zip kyverify-*.xpi SHA256SUMS > packages.sha256)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages-${{ matrix.runner }}
+          path: dist/packages.sha256
+
+  reproducible-compare:
+    needs: reproducible-build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: packages-*
+      - name: Packages from both hosts are identical
+        run: |
+          cat packages-*/packages.sha256
+          diff packages-ubuntu-latest/packages.sha256 packages-ubuntu-24.04-arm/packages.sha256

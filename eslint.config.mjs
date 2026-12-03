@@ -55,6 +55,10 @@ export default tseslint.config(
         console: "readonly",
         window: "readonly",
         chrome: "readonly",
+        browser: "readonly",
+        fetch: "readonly",
+        setTimeout: "readonly",
+        URL: "readonly",
       },
     },
     rules: {

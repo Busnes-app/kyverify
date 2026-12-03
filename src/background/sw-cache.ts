@@ -32,7 +32,10 @@ export async function clearOriginServiceWorkersAndCache(
 
 /**
  * Register the isolated-world document_start content script ONLY on enrolled
- * origins, top frame only (allFrames: false). Non-enrolled sites receive nothing.
+ * origins. Non-enrolled sites receive nothing. It runs in every frame of an enrolled
+ * origin, and on Chrome also in the about:blank frames those documents create
+ * (matchOriginAsFallback), so a CSP violation in a second realm turns the tab red
+ * (spec §11 "Substituted page"). Only the top frame does the handshake (bridge.ts).
  *
  * Strips non-default ports when building WebExtension match patterns (ports are
  * invalid in match patterns; exact origin+port binding is enforced in background).
@@ -41,6 +44,7 @@ export async function clearOriginServiceWorkersAndCache(
 export async function syncEnrolledContentScripts(
   api: WebExtensionApi,
   enrolledOrigins: ReadonlyMap<string, EnrolledOrigin>,
+  isFirefox = false,
 ): Promise<void> {
   if (api.scripting === undefined) {
     return;
@@ -70,7 +74,10 @@ export async function syncEnrolledContentScripts(
     matches,
     js: ["content/bridge.js"],
     runAt: "document_start" as const,
-    allFrames: false,
+    allFrames: true,
+    // Firefox support for matchOriginAsFallback in registered scripts is unproven; its
+    // body hashing covers what about:blank frames could load there.
+    ...(isFirefox ? {} : { matchOriginAsFallback: true }),
     persistAcrossSessions: true,
   };
 

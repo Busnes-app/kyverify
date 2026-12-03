@@ -101,6 +101,7 @@ export interface RegisteredContentScript {
   readonly js: readonly string[];
   readonly runAt: "document_start" | "document_end" | "document_idle";
   readonly allFrames: boolean;
+  readonly matchOriginAsFallback?: boolean;
   readonly persistAcrossSessions?: boolean;
 }
 
