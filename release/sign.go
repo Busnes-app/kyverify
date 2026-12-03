@@ -70,6 +70,7 @@ func generateKey(dir string) (releaseKey, error) {
 	}
 	pub := base64.StdEncoding.EncodeToString(priv.Public().Bytes()) + "\n"
 	if err := writeNew(dir+"/release.pub", []byte(pub), 0o644); err != nil {
+		os.Remove(dir + "/release.key") // never leave a private key without its public key
 		return releaseKey{}, err
 	}
 	return releaseKey{priv, e}, nil

@@ -686,3 +686,16 @@ func TestPublishRefusesAnEnvelopeTooLargeForTheChannel(t *testing.T) {
 		t.Fatalf("channel file is %d bytes, want %d", len(got), len(alone))
 	}
 }
+
+// keygen never leaves a private key behind without its public key.
+func TestKeygenLeavesNoHalfPair(t *testing.T) {
+	dir := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(dir, "release.pub"), []byte("old\n"), 0o644))
+	var out bytes.Buffer
+	if code := run(context.Background(), []string{"keygen", "-out", dir}, &out, &out); code == 0 {
+		t.Fatal("keygen succeeded over an existing release.pub")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "release.key")); err == nil {
+		t.Fatal("keygen left a release.key without its release.pub")
+	}
+}
