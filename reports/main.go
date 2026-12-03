@@ -112,6 +112,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		if _, err := loadReleases(*feed); err != nil {
 			return err
 		}
+		if err := s.LoadSeen(); err != nil {
+			return err
+		}
 		srv := &http.Server{Addr: *listen, Handler: s, ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, MaxHeaderBytes: 8 << 10,
 			ErrorLog: log.New(io.Discard, "", 0)} // net/http logs can name client addresses

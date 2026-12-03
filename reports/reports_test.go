@@ -384,3 +384,18 @@ func TestRefusesAMissingFeed(t *testing.T) {
 		t.Fatal("a missing feed directory was accepted")
 	}
 }
+
+// A restart must not forget which reports were already stored.
+func TestDedupSurvivesRestart(t *testing.T) {
+	s, c := newServer(t)
+	body, _ := os.ReadFile("testdata/sealed-report.json")
+	post(s, "192.0.2.1", body)
+	restarted := &Server{Keys: s.Keys, Data: s.Data, Feed: s.Feed, PerIPDay: s.PerIPDay,
+		IPHeader: s.IPHeader, Now: c.now, FeedReload: s.FeedReload}
+	c.t = c.t.Add(time.Hour)
+	must(t, restarted.LoadSeen())
+	post(restarted, "192.0.2.1", body)
+	if n := len(stored(t, restarted)); n != 1 {
+		t.Fatalf("a retry after a restart was stored again: %d reports", n)
+	}
+}

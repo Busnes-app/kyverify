@@ -238,6 +238,36 @@ func (s *Server) writeSenderCounts() error {
 	return os.WriteFile(name, append(b, '\n'), 0o600)
 }
 
+// LoadSeen restores deduplication after a restart: report IDs stored today or yesterday
+// count as seen from now for 24 hours. (Stored reports keep the day only, so this is at
+// least, never less than, the 24-hour window.)
+func (s *Server) LoadSeen() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.Now()
+	if err := s.rotate(now); err != nil {
+		return err
+	}
+	for _, d := range []string{day(now), day(now.Add(-keyPeriod))} {
+		b, err := os.ReadFile(filepath.Join(s.Data, "reports-"+d+".jsonl"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		for line := range strings.Lines(string(b)) {
+			var p struct {
+				ReportID string `json:"report_id"`
+			}
+			if json.Unmarshal([]byte(line), &p) == nil && p.ReportID != "" {
+				s.seenIDs[p.ReportID] = now
+			}
+		}
+	}
+	return nil
+}
+
 // Flush writes the current sender counts; call it on shutdown.
 func (s *Server) Flush() error {
 	s.mu.Lock()
