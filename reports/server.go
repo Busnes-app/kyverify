@@ -202,7 +202,13 @@ func (s *Server) appendReport(now time.Time, p *Payload) error {
 	if err != nil {
 		return err
 	}
+	st, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return err
+	}
 	if _, err := f.Write(append(line, '\n')); err != nil {
+		f.Truncate(st.Size()) // no torn line for the next append to join
 		f.Close()
 		return err
 	}

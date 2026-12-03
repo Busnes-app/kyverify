@@ -42,7 +42,9 @@ Two keys: a primary and a backup, both pinned in the extension. **REAL KEY GOES 
 
 ```bash
 cd kyverify/reports && CGO_ENABLED=0 go build -trimpath -o kyverify-reports .
-sudo install -d -m 0700 -o kyverify-reports /etc/kyverify-reports
+sudo install -m 0755 kyverify-reports /usr/local/bin/kyverify-reports
+sudo useradd --system --home-dir /var/lib/kyverify-reports --shell /usr/sbin/nologin kyverify-reports
+sudo install -d -m 0700 -o kyverify-reports /etc/kyverify-reports /var/lib/kyverify-reports /var/lib/kyverify-reports/data
 sudo -u kyverify-reports ./kyverify-reports keygen -id report-2026-1 -out /etc/kyverify-reports/report-2026-1.json
 sudo -u kyverify-reports ./kyverify-reports keygen -id report-2026-2 -out /etc/kyverify-reports/report-2026-2.json
 ```
