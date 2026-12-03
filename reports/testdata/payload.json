@@ -1,0 +1,21 @@
+{
+  "type": "kyverify-report/1",
+  "report_id": "s77ZLnbBqwqoW_gNjHEkBQ",
+  "origin": "https://drive.krotri.app",
+  "app": "kydrive-web",
+  "channel": "stable",
+  "sequence": 42,
+  "kind": "hash-mismatch",
+  "resources": [
+    {
+      "path": "/assets/index-3f9a.js",
+      "expected": "sha384-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "observed": "sha384-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+    }
+  ],
+  "kyverify_version": "0.1.0",
+  "browser": {
+    "name": "firefox",
+    "version": "161"
+  }
+}

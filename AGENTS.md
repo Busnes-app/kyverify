@@ -12,6 +12,7 @@
 - Browser manifests and managed policy schema: `manifests/`.
 - Reproducible build, deterministic zip/icon generators, store package comparison, ky-ui brand sync, and test runner: `scripts/`.
 - Vendored ky-ui brand files (never edit by hand): `vendor/ky-ui/`.
+- The opt-in report endpoint `kyverify-reports` (reports.krotri.app; Go, standard library only) and its owner runbook: `reports/`, `docs/runbooks/report-endpoint.md`. It shares nothing with the app servers and keeps no IP addresses (see the runbook).
 - Release signing tool `kyverify-release` (Go: offline signer on ky-primitives `hybridsig`, Sigsum logging via sigsum-go, release feed, log monitor) and its public production trust: `release/`, `release/trust/`. Its log monitor workflow: `.github/workflows/release-log-monitor.yml`.
 - Design spec and contracts: `docs/`; release flow and the owner's key ceremony: `docs/release-signing.md`, `docs/runbooks/`.
 
@@ -39,6 +40,7 @@
 - `npm test` — unit and security property suite (`tests/unit/`).
 - `npm run verify:reproducible` — proves two independent clean builds are byte-identical.
 - `cd release && gofmt -l . && go vet ./... && go test -race -count=1 ./...` — signer, Sigsum submit, feed and log monitor against an in-memory Sigsum log (Go 1.27).
+- `cd reports && gofmt -l . && go vet ./... && go test -race -count=1 ./...` — report endpoint (Go 1.27). `testdata/sealed-report.json` is sealed by the extension's own code: regenerate it with `node scripts/gen-report-vector.mjs "$PWD"` after a change to the payload or the seal.
 - `npm run test:browser` — headless Chromium MV3 extension test: DNR enforcement, the 16-kind substituted-page matrix, changed files, service worker, cache and back-forward (`tests/browser/chrome-extension.test.mjs`).
 - `npm run test:browser:firefox` — headless desktop Firefox over geckodriver: `filterResponseData` on every response type, handshake and port (`tests/browser/firefox-extension.test.mjs`; set `FIREFOX_BIN` and `GECKODRIVER` if not on `PATH`).
 - Which test proves which §11 gate, per browser, and what is unproven: `docs/gates.md`. Keep it current when a gate test changes.
