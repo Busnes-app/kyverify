@@ -30,6 +30,8 @@ npm run verify:reproducible
 - Enterprise managed configuration: [`docs/managed-policy.md`](docs/managed-policy.md)
 - Browser permissions justification: [`docs/permissions.md`](docs/permissions.md)
 - The §11 gates and the test that proves each one, per browser: [`docs/gates.md`](docs/gates.md)
+- Release signing, the Sigsum log, the release feed and the log monitor: [`docs/release-signing.md`](docs/release-signing.md)
+- The owner's offline release-key ceremony: [`docs/runbooks/release-key-ceremony.md`](docs/runbooks/release-key-ceremony.md)
 - Reproducible builds and store comparison: [`docs/reproducible-builds.md`](docs/reproducible-builds.md)
 
 ## License

@@ -108,3 +108,23 @@ jobs:
         run: |
           cat packages-*/packages.sha256
           diff packages-ubuntu-latest/packages.sha256 packages-ubuntu-24.04-arm/packages.sha256
+
+  release-tools:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: release/go.mod
+          cache-dependency-path: release/go.sum
+      - name: gofmt
+        run: test -z "$(gofmt -l .)"
+      - name: Vet
+        run: go vet ./...
+      - name: Signer, Sigsum logging, feed and monitor tests
+        run: go test -race -count=1 ./...

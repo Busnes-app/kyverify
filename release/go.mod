@@ -1,0 +1,14 @@
+module github.com/Busnes-app/kyverify/release
+
+go 1.27
+
+require (
+	github.com/Busnes-app/ky-primitives v0.13.1
+	sigsum.org/sigsum-go v1.0.0
+)
+
+require (
+	filippo.io/edwards25519 v1.2.0 // indirect
+	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
+)

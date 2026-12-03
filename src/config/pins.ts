@@ -11,7 +11,17 @@
  * tests/fixtures/test-keys.ts.
  */
 
+import { hexToBytes } from "../core/bytes.js";
 import type { TrustAnchors } from "../core/manifest.js";
+
+/** A 32-byte Ed25519 key from hex, as `kyverify-release pins` prints it. */
+export function hexKey(hex: string): Uint8Array {
+  const key = hexToBytes(hex, 32);
+  if (key === null) {
+    throw new Error(`pins: ${hex} is not a 32-byte hex key`);
+  }
+  return key;
+}
 
 export const ZENTRI_REPORT_ENDPOINT = "https://reports.krotri.app/v1/report";
 
@@ -32,6 +42,9 @@ export interface ReportEndpointPins {
   readonly spkiSha256Pins: readonly string[];
 }
 
+// REAL KEY GOES HERE: the owner fills releasePublicKeysBase64 and sigsum from
+// `kyverify-release pins` after the offline ceremony
+// (docs/runbooks/release-key-ceremony.md). Empty pins verify nothing.
 export const DEFAULT_TRUST_ANCHORS: TrustAnchors = {
   releasePublicKeysBase64: [],
   releaseSignatureThreshold: 1,
