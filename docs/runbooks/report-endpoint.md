@@ -114,8 +114,10 @@ WantedBy=multi-user.target
 ```
 
 `serve` creates `-data` (mode 0700) and refuses to start if it can't write there. It logs
-only storage and retention errors, to stderr, with no client details. Retention runs hourly
-and can be interrupted safely: `aggregate.json` records which files it has counted. Check it:
+only storage and maintenance errors, to stderr, with no client details. Maintenance runs
+hourly: it replaces an IP key older than 24 hours even with no traffic, and applies
+retention, which can be interrupted safely (`aggregate.json` records which files it has
+counted). A report whose write fails isn't counted, so its retry is stored. Check it:
 `curl -si -X POST -H 'Content-Type: application/json' https://reports.krotri.app/v1/report -d '{}'` must answer `400`.
 
 ## 6. Triage

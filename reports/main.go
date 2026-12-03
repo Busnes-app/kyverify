@@ -119,8 +119,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			t := time.NewTicker(time.Hour)
 			defer t.Stop()
 			for {
-				if err := s.Retain(); err != nil {
-					fmt.Fprintln(os.Stderr, "kyverify-reports: retention:", err)
+				if err := s.Maintain(); err != nil {
+					fmt.Fprintln(os.Stderr, "kyverify-reports: maintenance:", err)
 				}
 				select {
 				case <-ctx.Done():

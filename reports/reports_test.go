@@ -324,3 +324,34 @@ func TestKeyFileRules(t *testing.T) {
 		t.Fatal("a group-readable key was accepted")
 	}
 }
+
+// With no further traffic, hourly maintenance still replaces the day's IP key and writes
+// its sender counts: no hash outlives 24 hours.
+func TestMaintenanceRotatesWithoutTraffic(t *testing.T) {
+	s, c := newServer(t)
+	body, _ := os.ReadFile("testdata/sealed-report.json")
+	post(s, "192.0.2.1", body)
+	firstKey := string(s.ipKey)
+	c.t = c.t.Add(25 * time.Hour)
+	must(t, s.Maintain())
+	if string(s.ipKey) == firstKey || len(s.perIP) != 0 {
+		t.Fatal("maintenance did not replace an expired IP key")
+	}
+	if files, _ := filepath.Glob(filepath.Join(s.Data, "senders-*.json")); len(files) != 1 {
+		t.Fatalf("sender counts not written: %v", files)
+	}
+}
+
+// A report whose write fails is not counted, so the same report can be stored later.
+func TestFailedWriteIsNotCounted(t *testing.T) {
+	s, _ := newServer(t)
+	body, _ := os.ReadFile("testdata/sealed-report.json")
+	good := s.Data
+	s.Data = filepath.Join(good, "missing")
+	post(s, "192.0.2.1", body)
+	s.Data = good
+	post(s, "192.0.2.1", body)
+	if n := len(stored(t, s)); n != 1 {
+		t.Fatalf("after a failed write, the retry stored %d reports, want 1", n)
+	}
+}

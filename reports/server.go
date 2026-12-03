@@ -128,6 +128,10 @@ func (s *Server) accept(p *Payload, ip string) error {
 	if s.perIP[ipHash] >= s.PerIPDay {
 		return nil
 	}
+	// Count the report only once it is stored, so a failed write can be retried.
+	if err := s.appendReport(now, p); err != nil {
+		return err
+	}
 	s.perIP[ipHash]++
 	s.seenIDs[p.ReportID] = true
 	for _, res := range p.Resources {
@@ -137,7 +141,20 @@ func (s *Server) accept(p *Payload, ip string) error {
 		}
 		s.senders[k][ipHash] = true
 	}
-	return s.appendReport(now, p)
+	return nil
+}
+
+// Maintain runs hourly: it replaces an IP key older than 24 hours even when no report
+// arrives (so no hash outlives its day, and the day's counts get written), then applies
+// retention.
+func (s *Server) Maintain() error {
+	s.mu.Lock()
+	err := s.rotate(s.Now())
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return s.Retain()
 }
 
 // rotate replaces the IP key every 24 hours. Before the old key goes, the distinct
