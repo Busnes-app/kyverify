@@ -559,3 +559,21 @@ func TestMonitorCatchesLyingLog(t *testing.T) {
 		t.Fatalf("a forked tree must fail the monitor, got %d: %s", code, out)
 	}
 }
+
+// Every pinned log must be monitored: a log with no URL fails the monitor and pins.
+func TestMonitorRefusesLogWithoutURL(t *testing.T) {
+	f := newFixture(t, 2)
+	feed := filepath.Join(f.dir, "feed")
+	must(t, os.MkdirAll(feed, 0o755))
+	pol, err := os.ReadFile(f.policy)
+	must(t, err)
+	extra := crypto.NewEd25519Signer(&crypto.PrivateKey{0xa2}).Public()
+	must(t, os.WriteFile(f.policy, append(fmt.Appendf(nil, "log %x\n", extra[:]), pol...), 0o644))
+	code, out := f.run(t, append([]string{"monitor", "-feed", feed}, f.trustArgs()...)...)
+	if code != 1 || !strings.Contains(out, "no URL") {
+		t.Fatalf("monitor with an unreachable pinned log: exit %d: %s", code, out)
+	}
+	if code, out := f.run(t, append([]string{"pins"}, f.trustArgs()...)...); code != 1 || !strings.Contains(out, "no URL") {
+		t.Fatalf("pins with an unreachable log: exit %d: %s", code, out)
+	}
+}

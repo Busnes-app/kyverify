@@ -12,6 +12,7 @@ import (
 	"sigsum.org/sigsum-go/pkg/client"
 	"sigsum.org/sigsum-go/pkg/crypto"
 	"sigsum.org/sigsum-go/pkg/merkle"
+	"sigsum.org/sigsum-go/pkg/policy"
 	"sigsum.org/sigsum-go/pkg/requests"
 	"sigsum.org/sigsum-go/pkg/types"
 )
@@ -40,9 +41,9 @@ type Alarm struct {
 func Monitor(ctx context.Context, t Trust, known map[crypto.Hash]string, state map[string]logState, httpLog func(url string) client.Config) ([]Alarm, error) {
 	var alarms []Alarm
 	submit := t.submitKeys()
-	logs := t.Policy.GetLogsWithUrl()
-	if len(logs) == 0 {
-		return nil, errors.New("the policy names no log URL to monitor")
+	logs, err := monitoredLogs(t.Policy)
+	if err != nil {
+		return nil, err
 	}
 	for _, l := range logs {
 		keyHash := l.PublicKey.Hash()
@@ -95,6 +96,26 @@ func Monitor(ctx context.Context, t Trust, known map[crypto.Hash]string, state m
 		state[name] = logState{th.Size, hex.EncodeToString(th.RootHash[:])}
 	}
 	return alarms, nil
+}
+
+// monitoredLogs returns every log in the policy, and refuses a policy with a log the
+// monitor can't reach: the extension would accept releases logged there unwatched.
+func monitoredLogs(p *policy.Policy) ([]policy.Entity, error) {
+	var missing []string
+	for _, l := range p.GetLogs() {
+		if l.URL == "" {
+			h := l.PublicKey.Hash()
+			missing = append(missing, hex.EncodeToString(h[:]))
+		}
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("the policy has logs with no URL, which the monitor can't scan: %v", missing)
+	}
+	logs := p.GetLogsWithUrl()
+	if len(logs) == 0 {
+		return nil, errors.New("the policy names no log to monitor")
+	}
+	return logs, nil
 }
 
 func checkConsistent(ctx context.Context, cli *client.Client, old, cur *types.TreeHead) error {

@@ -150,9 +150,15 @@ For every log in the policy it:
 - for each leaf signed by a release key, requires its checksum to be a release in the feed.
 
 A leaf with no published release exits 2 and prints `ALARM`: the release key signed
-something nobody published. Any log error also fails the run. A failed run is the alarm;
-GitHub notifies on failed scheduled runs. The state only advances after a clean run, so an
-alarm repeats until someone acts.
+something nobody published. Any log error also fails the run, and so does a policy log
+with no URL (the monitor must watch every log the extension trusts; `pins` refuses such a
+policy too). A failed run is the alarm; GitHub notifies on failed scheduled runs. The state
+only advances after a clean run, so an alarm repeats until someone acts.
+
+**Silence is an alarm too.** GitHub disables a public repository's schedules after 60 days
+without activity, and then nothing runs and nothing fails. So each clean run pings a
+dead-man's switch (`KYVERIFY_MONITOR_HEARTBEAT_URL`, a repository secret) that alerts the
+owner when pings stop. Without the secret the run fails.
 
 ## Not built yet
 

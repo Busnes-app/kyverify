@@ -248,6 +248,9 @@ func dispatch(ctx context.Context, cmd string, args []string, out io.Writer) err
 		if err != nil {
 			return err
 		}
+		if _, err := monitoredLogs(t.Policy); err != nil {
+			return fmt.Errorf("refusing to pin a log the monitor can't watch: %w", err)
+		}
 		printPins(out, t)
 		return nil
 	}

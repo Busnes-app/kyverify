@@ -110,6 +110,13 @@ The report endpoint's keys (`reports.krotri.app`) are a separate ceremony:
    (Settings › Secrets and variables › Actions › Variables). The hourly
    `release-log-monitor` workflow then runs. Turn on email for failed workflow runs: a
    failure is the alarm.
+3. Make silence an alarm too. GitHub disables a public repository's schedules after 60
+   days without activity. Create a check on a dead-man's-switch service that expects a
+   ping at least every 3 hours and alerts you when pings stop (for example a
+   healthchecks.io check; the account is yours). Put its ping URL in the repository secret
+   `KYVERIFY_MONITOR_HEARTBEAT_URL`. Every clean run pings it; without the secret every run
+   fails. Test it once: `gh workflow disable release-log-monitor`, wait for the alert,
+   then `gh workflow enable release-log-monitor`.
 
 ## 6. Sign each release
 
