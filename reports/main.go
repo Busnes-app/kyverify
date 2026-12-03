@@ -97,6 +97,16 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			}
 			keys = append(keys, k)
 		}
+		// The data directory must exist and be writable before any report is answered 202.
+		if err := os.MkdirAll(*data, 0o700); err != nil {
+			return err
+		}
+		probe, err := os.CreateTemp(*data, ".probe-*")
+		if err != nil {
+			return fmt.Errorf("-data is not writable: %w", err)
+		}
+		probe.Close()
+		os.Remove(probe.Name())
 		s := &Server{Keys: keys, Data: *data, Feed: *feed, PerIPDay: *perIP, IPHeader: *ipHeader,
 			Now: time.Now, FeedReload: 10 * time.Minute}
 		if _, err := loadReleases(*feed); err != nil {
@@ -119,15 +129,18 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 				}
 			}
 		}()
+		stopped := make(chan struct{})
 		go func() {
+			defer close(stopped)
 			<-ctx.Done()
 			shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_ = srv.Shutdown(shut)
+			_ = srv.Shutdown(shut) // waits for in-flight reports
 		}()
 		if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 			return err
 		}
+		<-stopped
 		return s.Flush()
 	}
 	return fmt.Errorf("unknown command %q", args[0])

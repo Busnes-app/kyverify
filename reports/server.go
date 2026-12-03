@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -62,8 +63,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method != http.MethodPost {
+		// No CORS answer, so a web page can't make a preflighted request either.
 		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "", http.StatusMethodNotAllowed)
+		return
+	}
+	// A web page can POST text/plain cross-site without a preflight and spend a
+	// visitor's quota. Krotri Verify sends application/json from its own background
+	// context, so require that, and refuse any web origin.
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		http.Error(w, "", http.StatusUnsupportedMediaType)
+		return
+	}
+	if o := r.Header.Get("Origin"); strings.HasPrefix(o, "http://") || strings.HasPrefix(o, "https://") || o == "null" {
+		http.Error(w, "", http.StatusForbidden)
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxSealedBody))
@@ -199,14 +212,20 @@ func (s *Server) Flush() error {
 	return s.writeSenderCounts()
 }
 
-// Retain folds report and sender-count files older than 90 days into aggregate.json
-// (counts per app, channel, sequence and kind) and deletes them.
+// aggregate is what remains of reports after 90 days. Folded names the files already
+// counted but not yet deleted, so an interrupted run never counts a file twice.
+type aggregate struct {
+	Counts map[string]int  `json:"counts"` // "app/channel/sequence kind" -> reports
+	Folded map[string]bool `json:"folded,omitempty"`
+}
+
+// Retain folds report and sender-count files older than 90 days into aggregate.json and
+// deletes them, one file at a time: count it and record that, then delete it.
 func (s *Server) Retain() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cutoff := day(s.Now().Add(-retention))
 	aggPath := filepath.Join(s.Data, "aggregate.json")
-	agg := map[string]int{}
+	agg := aggregate{Counts: map[string]int{}, Folded: map[string]bool{}}
 	if b, err := os.ReadFile(aggPath); err == nil {
 		if err := json.Unmarshal(b, &agg); err != nil {
 			return fmt.Errorf("aggregate.json: %w", err)
@@ -214,35 +233,47 @@ func (s *Server) Retain() error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	old, err := s.filesBefore(cutoff)
-	if err != nil || len(old) == 0 {
-		return err
+	if agg.Counts == nil {
+		agg.Counts = map[string]int{}
 	}
-	for _, f := range old {
-		if !strings.HasPrefix(filepath.Base(f), "reports-") {
-			continue
-		}
-		b, err := os.ReadFile(f)
-		if err != nil {
+	if agg.Folded == nil {
+		agg.Folded = map[string]bool{}
+	}
+	save := func() error {
+		b, _ := json.MarshalIndent(agg, "", "  ")
+		tmp := aggPath + ".tmp"
+		if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
 			return err
 		}
-		for line := range strings.Lines(string(b)) {
-			var p Payload
-			if json.Unmarshal([]byte(line), &p) == nil {
-				agg[releaseKey(p.App, p.Channel, p.Sequence)+" "+p.Kind]++
-			}
-		}
+		return os.Rename(tmp, aggPath)
 	}
-	b, _ := json.MarshalIndent(agg, "", "  ")
-	tmp := aggPath + ".tmp"
-	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, aggPath); err != nil {
+	old, err := s.filesBefore(day(s.Now().Add(-retention)))
+	if err != nil {
 		return err
 	}
 	for _, f := range old {
+		name := filepath.Base(f)
+		if !agg.Folded[name] && strings.HasPrefix(name, "reports-") {
+			b, err := os.ReadFile(f)
+			if err != nil {
+				return err
+			}
+			for line := range strings.Lines(string(b)) {
+				var p Payload
+				if json.Unmarshal([]byte(line), &p) == nil {
+					agg.Counts[releaseKey(p.App, p.Channel, p.Sequence)+" "+p.Kind]++
+				}
+			}
+			agg.Folded[name] = true
+			if err := save(); err != nil {
+				return err
+			}
+		}
 		if err := os.Remove(f); err != nil {
+			return err
+		}
+		delete(agg.Folded, name)
+		if err := save(); err != nil {
 			return err
 		}
 	}

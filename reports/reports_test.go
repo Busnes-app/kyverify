@@ -10,6 +10,7 @@ import (
 	"crypto/hpke"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -81,6 +82,7 @@ func newServer(t *testing.T) (*Server, *clock) {
 func post(s *Server, ip string, body []byte) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodPost, "/v1/report", bytes.NewReader(body))
 	r.Header.Set("X-Client-IP", ip)
+	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	s.ServeHTTP(w, r)
 	return w
@@ -241,6 +243,65 @@ func TestRetentionKeepsOnlyAggregatesAfter90Days(t *testing.T) {
 	b, _ := os.ReadFile(left[0])
 	if !strings.Contains(string(b), `"kydrive-web/stable/42 hash-mismatch": 1`) {
 		t.Fatalf("aggregate: %s", b)
+	}
+}
+
+// A retention run interrupted after counting a file but before deleting it must not
+// count that file again.
+func TestRetentionIsIdempotent(t *testing.T) {
+	s, c := newServer(t)
+	body, _ := os.ReadFile("testdata/sealed-report.json")
+	post(s, "192.0.2.1", body)
+	c.t = c.t.Add(92 * 24 * time.Hour)
+	files, _ := filepath.Glob(filepath.Join(s.Data, "reports-*.jsonl"))
+	must(t, os.WriteFile(filepath.Join(s.Data, "aggregate.json"),
+		fmt.Appendf(nil, `{"counts":{"kydrive-web/stable/42 hash-mismatch":1},"folded":{%q:true}}`, filepath.Base(files[0])), 0o600))
+	must(t, s.Retain())
+	b, _ := os.ReadFile(filepath.Join(s.Data, "aggregate.json"))
+	var agg aggregate
+	must(t, json.Unmarshal(b, &agg))
+	if agg.Counts["kydrive-web/stable/42 hash-mismatch"] != 1 || len(agg.Folded) != 0 {
+		t.Fatalf("after an interrupted run: %s", b)
+	}
+	if left, _ := filepath.Glob(filepath.Join(s.Data, "reports-*")); len(left) != 0 {
+		t.Fatalf("not deleted: %v", left)
+	}
+}
+
+// A web page can send text/plain cross-site without a preflight. It must be refused
+// before it spends the visitor's quota.
+func TestRefusesWebPageSubmissions(t *testing.T) {
+	s, _ := newServer(t)
+	s.PerIPDay = 1
+	body, _ := os.ReadFile("testdata/sealed-report.json")
+	for name, hdr := range map[string][2]string{
+		"text/plain":     {"text/plain", ""},
+		"no type":        {"", ""},
+		"web origin":     {"application/json", "https://evil.example"},
+		"sandboxed page": {"application/json", "null"},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/v1/report", bytes.NewReader(body))
+		r.Header.Set("X-Client-IP", "203.0.113.5")
+		if hdr[0] != "" {
+			r.Header.Set("Content-Type", hdr[0])
+		}
+		if hdr[1] != "" {
+			r.Header.Set("Origin", hdr[1])
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code == http.StatusAccepted {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// The extension's own request (an extension origin) still gets in: the quota is unspent.
+	r := httptest.NewRequest(http.MethodPost, "/v1/report", bytes.NewReader(body))
+	r.Header.Set("X-Client-IP", "203.0.113.5")
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", "moz-extension://0f1e2d3c")
+	s.ServeHTTP(httptest.NewRecorder(), r)
+	if n := len(stored(t, s)); n != 1 {
+		t.Fatalf("the extension's report after refused web submissions: stored %d, want 1", n)
 	}
 }
 

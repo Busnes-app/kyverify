@@ -7,7 +7,10 @@ goes is marked **REAL KEY GOES HERE**.
 
 ## What the service does
 
-- `POST /v1/report` takes a report sealed with HPKE (X25519, HKDF-SHA256, AES-256-GCM,
+- `POST /v1/report` takes only `Content-Type: application/json` from a non-web origin
+  (the extension's background sends exactly that); a web page's cross-site `text/plain`
+  post gets 415, a web `Origin` 403, so no page can spend a visitor's quota. It takes a
+  report sealed with HPKE (X25519, HKDF-SHA256, AES-256-GCM,
   info `kyverify-report/1`, associated data `kyverify-report/1:<key_id>`) to one of its
   keys. A sealed body over 8 KiB gets 413, and a payload over 4 KiB, a payload with fields
   other than the §3 ones, a path with a query or fragment, or a full browser version gets
@@ -110,8 +113,10 @@ ReadOnlyPaths=/etc/kyverify-reports /var/lib/kyverify-reports/feed
 WantedBy=multi-user.target
 ```
 
-It logs only storage and retention errors, to stderr, with no client details. Check it:
-`curl -si -X POST https://reports.krotri.app/v1/report -d '{}'` must answer `400`.
+`serve` creates `-data` (mode 0700) and refuses to start if it can't write there. It logs
+only storage and retention errors, to stderr, with no client details. Retention runs hourly
+and can be interrupted safely: `aggregate.json` records which files it has counted. Check it:
+`curl -si -X POST -H 'Content-Type: application/json' https://reports.krotri.app/v1/report -d '{}'` must answer `400`.
 
 ## 6. Triage
 
