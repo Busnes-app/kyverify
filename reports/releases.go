@@ -20,6 +20,10 @@ func releaseKey(app, channel string, seq int64) string {
 }
 
 func loadReleases(feed string) (Releases, error) {
+	// A wrong -feed path must fail, not quietly match nothing and drop every report.
+	if st, err := os.Stat(filepath.Join(feed, "releases")); err != nil || !st.IsDir() {
+		return nil, fmt.Errorf("%s is not a release feed checkout (no releases/ directory)", feed)
+	}
 	files, err := filepath.Glob(filepath.Join(feed, "releases", "*", "*", "*.json"))
 	if err != nil {
 		return nil, err

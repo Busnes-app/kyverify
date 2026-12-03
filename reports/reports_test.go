@@ -355,3 +355,32 @@ func TestFailedWriteIsNotCounted(t *testing.T) {
 		t.Fatalf("after a failed write, the retry stored %d reports, want 1", n)
 	}
 }
+
+// A retry just after the IP key rotates is still a retry of the same report.
+func TestDedupSurvivesKeyRotation(t *testing.T) {
+	s, c := newServer(t)
+	_, pub := testKey(t)
+	first := goodPayload(t)
+	first["report_id"] = strings.Repeat("F", 22)
+	post(s, "192.0.2.9", seal(t, pub, "test-report-1", first)) // starts the IP key's day
+	c.t = c.t.Add(23 * time.Hour)
+	body, _ := os.ReadFile("testdata/sealed-report.json")
+	post(s, "192.0.2.1", body)
+	c.t = c.t.Add(2 * time.Hour) // the IP key rotates; the report is 2 hours old
+	must(t, s.Maintain())
+	post(s, "192.0.2.1", body)
+	if n := len(stored(t, s)); n != 2 {
+		t.Fatalf("a retry across a key rotation was stored again: %d reports, want 2", n)
+	}
+	c.t = c.t.Add(23 * time.Hour)
+	post(s, "192.0.2.1", body)
+	if n := len(stored(t, s)); n != 3 {
+		t.Fatalf("after 24 hours the same report_id is new again: %d reports, want 3", n)
+	}
+}
+
+func TestRefusesAMissingFeed(t *testing.T) {
+	if _, err := loadReleases(filepath.Join(t.TempDir(), "typo")); err == nil {
+		t.Fatal("a missing feed directory was accepted")
+	}
+}

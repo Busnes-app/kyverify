@@ -48,7 +48,7 @@ type Server struct {
 	ipKeyAt    time.Time
 	perIP      map[string]int
 	senders    map[string]map[string]bool // release/path -> distinct IP hashes
-	seenIDs    map[string]bool            // report IDs this key period, to drop retries
+	seenIDs    map[string]time.Time       // report IDs seen in the last 24 hours, to drop retries
 	retainedAt time.Time
 }
 
@@ -119,7 +119,7 @@ func (s *Server) accept(p *Payload, ip string) error {
 	if err := s.reloadReleases(now); err != nil {
 		return err
 	}
-	if !s.releases.matches(p) || s.seenIDs[p.ReportID] {
+	if seen, ok := s.seenIDs[p.ReportID]; !s.releases.matches(p) || (ok && now.Sub(seen) < keyPeriod) {
 		return nil
 	}
 	mac := hmac.New(sha256.New, s.ipKey)
@@ -133,7 +133,7 @@ func (s *Server) accept(p *Payload, ip string) error {
 		return err
 	}
 	s.perIP[ipHash]++
-	s.seenIDs[p.ReportID] = true
+	s.seenIDs[p.ReportID] = now
 	for _, res := range p.Resources {
 		k := releaseKey(p.App, p.Channel, p.Sequence) + " " + res.Path
 		if s.senders[k] == nil {
@@ -172,7 +172,17 @@ func (s *Server) rotate(now time.Time) error {
 	if _, err := rand.Read(s.ipKey); err != nil {
 		return err
 	}
-	s.ipKeyAt, s.perIP, s.senders, s.seenIDs = now, map[string]int{}, map[string]map[string]bool{}, map[string]bool{}
+	s.ipKeyAt, s.perIP, s.senders = now, map[string]int{}, map[string]map[string]bool{}
+	// Report IDs expire on their own clock, not the IP key's: a retry just after a
+	// rotation is still a retry.
+	if s.seenIDs == nil {
+		s.seenIDs = map[string]time.Time{}
+	}
+	for id, at := range s.seenIDs {
+		if now.Sub(at) >= keyPeriod {
+			delete(s.seenIDs, id)
+		}
+	}
 	return nil
 }
 
