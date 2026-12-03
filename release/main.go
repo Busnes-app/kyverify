@@ -141,6 +141,7 @@ func dispatch(ctx context.Context, cmd string, args []string, out io.Writer) err
 			return err
 		}
 		if err := writeNew(*prefix+".req", leafRequestBytes(req), 0o644); err != nil {
+			os.Remove(*prefix + ".signed.json") // so a retry with the same prefix starts clean
 			return err
 		}
 		fmt.Fprintf(out, "signed %s %s sequence %s (min_sequence %s), commit %s\n",

@@ -630,12 +630,16 @@ func TestPublishRetry(t *testing.T) {
 func TestChannelFitsTheExtensionLimit(t *testing.T) {
 	f := newFixture(t, 2)
 	feed := filepath.Join(f.dir, "feed")
-	for seq := 1; seq <= 140; seq++ { // ~5.4 KB each, all retained (min_sequence 1)
-		env := f.release(t, fmt.Sprintf("r%d", seq), testManifest(seq, 1))
-		b, err := os.ReadFile(env)
+	keys, _ := readPublicKeys([]string{f.pubPath})
+	p, _ := readPolicy(f.policy)
+	defer func(old int) { maxChannelBytes = old }(maxChannelBytes)
+	for seq := 1; seq <= 6; seq++ { // all retained: min_sequence 1
+		b, err := os.ReadFile(f.release(t, fmt.Sprintf("r%d", seq), testManifest(seq, 1)))
 		must(t, err)
-		keys, _ := readPublicKeys([]string{f.pubPath})
-		p, _ := readPolicy(f.policy)
+		if seq == 1 {
+			alone, _ := channelBytes([]json.RawMessage{b})
+			maxChannelBytes = len(alone) * 3 // room for about three releases, not six
+		}
 		if _, err := Publish(feed, b, Trust{keys, 1, p}); err != nil {
 			t.Fatalf("publish %d: %v", seq, err)
 		}
@@ -643,13 +647,42 @@ func TestChannelFitsTheExtensionLimit(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(feed, "releases", "kydrive-web", "stable.json"))
 	must(t, err)
 	if len(b) > maxChannelBytes {
-		t.Fatalf("stable.json is %d bytes, over the extension's %d", len(b), maxChannelBytes)
+		t.Fatalf("stable.json is %d bytes, over the limit %d", len(b), maxChannelBytes)
 	}
 	var current []Envelope
 	must(t, json.Unmarshal(b, &current))
 	m, err := ParseManifest(current[0].Manifest)
 	must(t, err)
-	if m.seq() != 140 || len(current) >= 140 {
-		t.Fatalf("want the newest (140) first and older ones dropped, got %d first of %d", m.seq(), len(current))
+	if m.seq() != 6 || len(current) < 2 || len(current) >= 6 {
+		t.Fatalf("want the newest (6) first and some, not all, releases; got %d first of %d", m.seq(), len(current))
+	}
+}
+
+// An envelope whose one-entry channel file would already be over the limit is refused
+// before the feed changes.
+func TestPublishRefusesAnEnvelopeTooLargeForTheChannel(t *testing.T) {
+	f := newFixture(t, 2)
+	feed := filepath.Join(f.dir, "feed")
+	b, err := os.ReadFile(f.release(t, "a", testManifest(10, 5)))
+	must(t, err)
+	keys, _ := readPublicKeys([]string{f.pubPath})
+	p, _ := readPolicy(f.policy)
+	alone, err := channelBytes([]json.RawMessage{b})
+	must(t, err)
+	defer func(old int) { maxChannelBytes = old }(maxChannelBytes)
+	maxChannelBytes = len(alone) - 1
+	if _, err := Publish(feed, b, Trust{keys, 1, p}); err == nil {
+		t.Fatal("published an envelope whose channel file is over the limit")
+	}
+	if _, err := os.Stat(filepath.Join(feed, "releases")); err == nil {
+		t.Fatal("the refused publish changed the feed")
+	}
+	maxChannelBytes = len(alone)
+	if _, err := Publish(feed, b, Trust{keys, 1, p}); err != nil {
+		t.Fatalf("an envelope that exactly fits: %v", err)
+	}
+	got, _ := os.ReadFile(filepath.Join(feed, "releases", "kydrive-web", "stable.json"))
+	if len(got) != len(alone) {
+		t.Fatalf("channel file is %d bytes, want %d", len(got), len(alone))
 	}
 }

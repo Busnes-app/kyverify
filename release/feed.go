@@ -24,7 +24,7 @@ import (
 // maxChannelBytes is the most the extension reads of a feed response
 // (MAX_ENVELOPE_RESPONSE_BYTES in src/background/manifest-fetcher.ts). Over it, the
 // extension drops the whole response, newest rollback floor included.
-const maxChannelBytes = 512 * 1024
+var maxChannelBytes = 512 * 1024 // a var only so a test can lower it
 
 func historyDir(feed, app, channel string) string {
 	return filepath.Join(feed, "releases", app, channel)
@@ -66,8 +66,12 @@ func Publish(feed string, envBytes []byte, t Trust) (*Manifest, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(envBytes) > maxChannelBytes-16 {
-		return nil, fmt.Errorf("the envelope is over the %d bytes the extension reads", maxChannelBytes)
+	// The channel file must hold at least this release (its rollback floor) within what
+	// the extension reads; check that before anything is written.
+	if alone, err := channelBytes([]json.RawMessage{envBytes}); err != nil {
+		return nil, err
+	} else if len(alone) > maxChannelBytes {
+		return nil, fmt.Errorf("this envelope alone makes a %d-byte channel file; the extension reads %d", len(alone), maxChannelBytes)
 	}
 	hist, err := readHistory(feed, m.App, m.Channel, t)
 	if err != nil {
@@ -119,21 +123,30 @@ func writeChannel(feed, app, channel string, hist map[int64][]byte) error {
 		if s < newest.minSeq() {
 			break
 		}
-		next, err := json.MarshalIndent(append(current, json.RawMessage(hist[s])), "", "  ")
+		next, err := channelBytes(append(current, json.RawMessage(hist[s])))
 		if err != nil {
 			return err
 		}
-		if len(next)+1 > maxChannelBytes && current != nil {
+		if len(next) > maxChannelBytes {
+			if current == nil {
+				return fmt.Errorf("the newest release alone is over %d bytes", maxChannelBytes)
+			}
 			break
 		}
 		current, out = append(current, json.RawMessage(hist[s])), next
 	}
 	dest := historyDir(feed, app, channel) + ".json"
 	tmp := dest + ".tmp"
-	if err := os.WriteFile(tmp, append(out, '\n'), 0o644); err != nil {
+	if err := os.WriteFile(tmp, out, 0o644); err != nil {
 		return err
 	}
 	return os.Rename(tmp, dest)
+}
+
+// channelBytes is the exact content of a channel file.
+func channelBytes(envs []json.RawMessage) ([]byte, error) {
+	b, err := json.MarshalIndent(envs, "", "  ")
+	return append(b, '\n'), err
 }
 
 func envelopeManifest(b []byte) []byte {
