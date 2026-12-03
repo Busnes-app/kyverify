@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 
 	"sigsum.org/sigsum-go/pkg/crypto"
 )
@@ -38,6 +39,9 @@ func readHistory(feed, app, channel string, t Trust) (map[int64][]byte, error) {
 	}
 	out := map[int64][]byte{}
 	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") {
+			continue // a temporary file writeNew left behind after a crash
+		}
 		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
 		if err != nil {
 			return nil, err

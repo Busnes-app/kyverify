@@ -622,4 +622,12 @@ func TestPublishRetry(t *testing.T) {
 	if code, _ := pub(f.release(t, "other", testManifest(10, 6))); code == 0 {
 		t.Fatal("a different envelope for a published sequence was accepted")
 	}
+
+	// A crash inside writeNew leaves only a dot-named temporary file, never a partial
+	// entry; the feed still reads and the next release publishes.
+	hist := filepath.Join(feed, "releases", "kydrive-web", "stable")
+	must(t, os.WriteFile(filepath.Join(hist, ".11.json.tmp-123"), []byte("{trunc"), 0o644))
+	if code, out := pub(f.release(t, "b", testManifest(11, 5))); code != 0 {
+		t.Fatalf("publish after a crashed write: %s", out)
+	}
 }

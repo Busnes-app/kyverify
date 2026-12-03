@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
@@ -34,11 +35,18 @@ type releaseKey struct {
 
 func (k releaseKey) public() *hybridsig.PublicKey { return k.priv.Public() }
 
-// writeNew creates path and fails if it already exists, so no command overwrites a key,
-// a signature or a feed entry.
+// writeNew creates path with data and fails if it already exists, so no command overwrites
+// a key, a signature or a feed entry. The data goes to a temporary file first and is linked
+// into place only once written and synced, so a failure never leaves a partial file at path.
 func writeNew(path string, data []byte, mode os.FileMode) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err := f.Chmod(mode); err != nil {
+		f.Close()
 		return err
 	}
 	if _, err := f.Write(data); err != nil {
@@ -49,7 +57,10 @@ func writeNew(path string, data []byte, mode os.FileMode) error {
 		f.Close()
 		return err
 	}
-	return f.Close()
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Link(tmp, path) // fails if path exists
 }
 
 func generateKey(dir string) (releaseKey, error) {
