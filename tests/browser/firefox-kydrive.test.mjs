@@ -215,11 +215,20 @@ try {
 
   // 5. Only the background drives the relay.
   const forged = await inExt(
-    (t) => browser.tabs.sendMessage(t, { type: "kyverify:bg:fetch", method: "GET", path: "/api/devices", headers: {}, session: true }, { frameId: 0 }),
-    tabId,
+    ({ t, o }) => browser.tabs.sendMessage(t, { type: "kyverify:bg:fetch", origin: o, method: "GET", path: "/api/devices", headers: {}, session: true }, { frameId: 0 }),
+    { t: tabId, o: ORIGIN },
   );
   assert.deepEqual(forged, { ok: false });
-  console.log("Firefox: an extension page's relay request is refused.");
+  // From the background page: the page's origin is served (control); another is refused, unsent.
+  const fromBg = (o) => inExt(
+    async ({ t, o }) => (await browser.runtime.getBackgroundPage()).browser.tabs.sendMessage(t, { type: "kyverify:bg:fetch", origin: o, method: "GET", path: "/api/devices", headers: {}, session: true }, { frameId: 0 }),
+    { t: tabId, o },
+  );
+  assert.equal((await fromBg(ORIGIN))?.status, 200, "control: the background's own request is served");
+  const sent = kd.state.log.length;
+  assert.deepEqual(await fromBg("https://drive.other.example"), { ok: false });
+  assert.equal(kd.state.log.length, sent, "the refused request reached no server");
+  console.log("Firefox: an extension page's relay request is refused; the background's is pinned to the page's origin.");
   console.log("Firefox KyDrive link gate PASSED.");
 } finally {
   if (session !== null) await wd("DELETE", `/session/${session}`).catch(() => {});

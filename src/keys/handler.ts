@@ -70,7 +70,11 @@ const MAX_UPLOAD = 64 << 10;
 
 /** Opens scope's stored KyDrive account unless it (or its link in progress) is open. */
 async function openKyDrive(store: KeyStore, vault: KyDriveVault, s: Scope): Promise<void> {
-  if (vault.isOpen(s.origin, s.account) || vault.isPending(s.origin, s.account)) return;
+  // A link in progress has nothing stored yet. A stored account stays usable only while the
+  // store is unlocked, even when it is already open.
+  if (vault.isPending(s.origin, s.account)) return;
+  if (!(await store.status()).unlocked) throw new KeyStoreError("locked");
+  if (vault.isOpen(s.origin, s.account)) return;
   const rec = (await store.find(s.origin, "kydrive")).find((r) => r.account === s.account);
   if (rec === undefined) throw new KeyStoreError("not-found");
   await store.use(s, rec.id, (_r, secret) => vault.unlock(s.origin, s.account, secret));
@@ -99,6 +103,8 @@ async function handleKyDrive(store: KeyStore, vault: KyDriveVault, op: string, m
     case "kydrive-create": {
       const s = scope(msg);
       await store.writable();
+      // A retry after a later link step failed: the key exists, so the link can go on.
+      if (vault.isOpen(s.origin, s.account)) return { ok: true, publicKey: await vault.publicKey() };
       return keepKyDrive(store, vault, s, await vault.create(s.origin, s.account));
     }
     case "kydrive-restore": {
@@ -174,6 +180,8 @@ export async function handleKeyRequest(store: KeyStore, engine: KeyEngine, raw: 
         return { ok: true, ...(await store.status()), required: requirePassphrase };
       case "lock":
         store.lock();
+        // An open KyDrive account goes too: Firefox's lock reaches this worker, it doesn't end it.
+        await vault?.close();
         return { ok: true };
       case "unlock":
         await store.unlock(passphraseBytes(field(msg, "passphrase")));

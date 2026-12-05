@@ -54,7 +54,9 @@ async function relayFetch(req: RelayFetch): Promise<RelayReply> {
   if (req.session && req.method !== "GET" && csrf !== "") headers.set("X-CSRF-Token", csrf);
   const body = req.body === undefined ? undefined : base64ToBytes(req.body);
   if (body === null) return { ok: false };
-  const res = await fetch(req.path, {
+  // The tab may have navigated since the background checked it: never send to another origin.
+  if (location.origin !== req.origin) return { ok: false };
+  const res = await fetch(new URL(req.path, req.origin), {
     method: req.method,
     headers,
     ...(body !== undefined ? { body: toBufferSource(body) } : {}),
@@ -80,6 +82,10 @@ function initRelay(api: ReturnType<typeof getExtensionApi>, violated: () => bool
       return false;
     }
     if (keyReq !== null) {
+      if (location.origin !== keyReq.origin) {
+        sendResponse({ ok: false });
+        return false;
+      }
       const names = pageVaultKeyNames(keyReq.user);
       const present = names.some((n) => localStorage.getItem(n) !== null);
       if (keyReq.clear) for (const n of names) localStorage.removeItem(n);

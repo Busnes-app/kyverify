@@ -16,6 +16,8 @@ export const RELAY_MAX_BODY = 1 << 20;
 
 export interface RelayFetch {
   readonly type: typeof RELAY_FETCH;
+  /** The verified origin the background checked; the content script refuses any other page. */
+  readonly origin: string;
   readonly method: "GET" | "POST" | "PUT" | "DELETE";
   /** Same-origin API path, with an optional query. */
   readonly path: string;
@@ -28,6 +30,7 @@ export interface RelayFetch {
 
 export interface RelayPageKey {
   readonly type: typeof RELAY_PAGE_KEY;
+  readonly origin: string;
   readonly user: string;
   /** Delete the page's own sealed vault key for user. */
   readonly clear: boolean;
@@ -43,6 +46,7 @@ export const RELAY_PATH_RE = /^\/api\/[A-Za-z0-9._~%/-]{1,512}(\?[A-Za-z0-9._~%=
 const HEADER_RE = /^(authorization|content-type|kydrive-[a-z0-9-]{1,40})$/;
 const VALUE_RE = /^[\x20-\x7e]{0,8192}$/;
 const USER_RE = /^[\x21-\x7e]{1,256}$/;
+const ORIGIN_RE = /^https:\/\/[a-z0-9.-]{1,253}(:\d{1,5})?$/;
 
 function plain(v: unknown): v is Record<string, unknown> {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
@@ -52,7 +56,8 @@ function plain(v: unknown): v is Record<string, unknown> {
 
 export function parseRelayFetch(raw: unknown): RelayFetch | null {
   if (!plain(raw) || raw["type"] !== RELAY_FETCH) return null;
-  const { method, path, headers, body, session } = raw;
+  const { origin, method, path, headers, body, session } = raw;
+  if (typeof origin !== "string" || !ORIGIN_RE.test(origin)) return null;
   if (typeof method !== "string" || !METHODS.has(method)) return null;
   if (typeof path !== "string" || !RELAY_PATH_RE.test(path) || path.includes("..")) return null;
   if (typeof session !== "boolean" || !plain(headers)) return null;
@@ -64,6 +69,7 @@ export function parseRelayFetch(raw: unknown): RelayFetch | null {
   if (body !== undefined && (typeof body !== "string" || body.length > 4 * RELAY_MAX_BODY)) return null;
   return {
     type: RELAY_FETCH,
+    origin,
     method: method as RelayFetch["method"],
     path,
     headers: h,
@@ -74,9 +80,10 @@ export function parseRelayFetch(raw: unknown): RelayFetch | null {
 
 export function parseRelayPageKey(raw: unknown): RelayPageKey | null {
   if (!plain(raw) || raw["type"] !== RELAY_PAGE_KEY) return null;
-  const { user, clear } = raw;
+  const { origin, user, clear } = raw;
+  if (typeof origin !== "string" || !ORIGIN_RE.test(origin)) return null;
   if (typeof user !== "string" || !USER_RE.test(user) || typeof clear !== "boolean") return null;
-  return { type: RELAY_PAGE_KEY, user, clear };
+  return { type: RELAY_PAGE_KEY, origin, user, clear };
 }
 
 /** Only KyVerify's background may drive the relay: not a page, a content script or a UI page. */

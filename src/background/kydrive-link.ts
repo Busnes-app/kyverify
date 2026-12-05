@@ -91,10 +91,11 @@ export class KyDriveLink {
     return r;
   }
 
-  private async fetch(tabId: number, req: Omit<RelayFetch, "type">): Promise<{ status: number; text: string }> {
-    // The verdict is checked again before every request: a navigation ends the link.
-    this.origin(tabId);
-    const r = record(await this.deps.relay(tabId, { type: RELAY_FETCH, ...req }));
+  private async fetch(tabId: number, req: Omit<RelayFetch, "type" | "origin">): Promise<{ status: number; text: string }> {
+    // The verdict is checked again before every request, and the content script refuses the
+    // request on any other origin: a navigation ends the link.
+    const origin = this.origin(tabId);
+    const r = record(await this.deps.relay(tabId, { type: RELAY_FETCH, origin, ...req }));
     const body = typeof r?.["body"] === "string" ? base64ToBytes(r["body"]) : null;
     if (r?.["ok"] !== true || typeof r["status"] !== "number" || body === null) throw new LinkError("relay");
     return { status: r["status"], text: new TextDecoder().decode(body) };
@@ -254,8 +255,8 @@ export class KyDriveLink {
   pageDevices(tabId: number, account: unknown): Promise<LinkResult> {
     return this.run(async () => {
       if (typeof account !== "string") throw new LinkError("invalid");
-      this.origin(tabId);
-      const key = record(await this.deps.relay(tabId, { type: RELAY_PAGE_KEY, user: account, clear: false }));
+      const origin = this.origin(tabId);
+      const key = record(await this.deps.relay(tabId, { type: RELAY_PAGE_KEY, origin, user: account, clear: false }));
       const list = KyDriveLink.ok(await this.fetch(tabId, { method: "GET", path: "/api/devices", headers: {}, session: true }));
       const devices = (Array.isArray(list) ? list : [])
         .map(record)
@@ -273,7 +274,7 @@ export class KyDriveLink {
       this.origin(tabId);
       const path = `/api/devices/${encodeURIComponent(id)}?wipe=false`;
       KyDriveLink.ok(await this.fetch(tabId, { method: "DELETE", path, headers: {}, session: true }));
-      await this.deps.relay(tabId, { type: RELAY_PAGE_KEY, user: account, clear: true });
+      await this.deps.relay(tabId, { type: RELAY_PAGE_KEY, origin: this.origin(tabId), user: account, clear: true });
       return { ok: true };
     });
   }

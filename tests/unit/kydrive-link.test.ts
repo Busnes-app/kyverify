@@ -72,6 +72,7 @@ function harness(routes: Record<string, (req: RelayFetch, body: string) => Reply
       }
     },
     relay: async (_tab, msg) => {
+      assert.equal(msg.origin, verified, "every relay request names the origin just checked");
       if (msg.type !== RELAY_FETCH) {
         const present = pageKey;
         if (msg.clear) pageKey = false;
@@ -166,9 +167,12 @@ test("refusals: unverified tab, step-up, a wrong state or redirect, a navigation
 });
 
 test("the relay takes only same-origin API requests, from the background only", () => {
-  const ok = { type: RELAY_FETCH, method: "GET", path: "/api/vault-keys/u", headers: { Authorization: "Bearer x" }, session: false };
+  const ok = { type: RELAY_FETCH, origin: "https://drive.example.com", method: "GET", path: "/api/vault-keys/u", headers: { Authorization: "Bearer x" }, session: false };
   assert.ok(parseRelayFetch(ok));
   for (const bad of [
+    { ...ok, origin: undefined },
+    { ...ok, origin: "http://drive.example.com" },
+    { ...ok, origin: "https://drive.example.com/x" },
     { ...ok, path: "https://evil.example/api/x" },
     { ...ok, path: "//evil.example/api/x" },
     { ...ok, path: "/api/../logout" },
@@ -181,7 +185,8 @@ test("the relay takes only same-origin API requests, from the background only", 
   ]) {
     assert.equal(parseRelayFetch(bad), null, JSON.stringify(bad));
   }
-  assert.equal(parseRelayPageKey({ type: "kyverify:bg:page-vault-key", user: "u", clear: "yes" }), null);
+  assert.equal(parseRelayPageKey({ type: "kyverify:bg:page-vault-key", origin: "https://drive.example.com", user: "u", clear: "yes" }), null);
+  assert.equal(parseRelayPageKey({ type: "kyverify:bg:page-vault-key", user: "u", clear: false }), null, "no origin");
   const url = "chrome-extension://id/background.js";
   const bg = [url];
   assert.ok(isBackgroundSender({ id: "id", url }, "id", bg));

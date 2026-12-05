@@ -92,6 +92,9 @@ test("link, sign, make the vault key, lock and reopen it, all in KyDrive's wasm"
 
   const made = await run({ op: "kydrive-create", origin: ORIGIN, account: USER });
   const pub = made["publicKey"] as { recipient: string; signing: string };
+  // A retry after a later step failed gets the same key, and still one record.
+  assert.deepEqual((await run({ op: "kydrive-create", origin: ORIGIN, account: USER }))["publicKey"], pub);
+  assert.equal(db.keys.size, 1);
   assert.match(pub.recipient, /^age1/);
   const rec = await run({ op: "kydrive-recovery", origin: ORIGIN, account: USER });
   const again = await run({ op: "kydrive-recovery", origin: ORIGIN, account: USER });
@@ -162,6 +165,17 @@ test("a wrong recovery key, and a locked or required passphrase, store nothing",
   await store.unlock(passphraseBytes("correct horse battery staple"));
   assert.equal((await call(store, { op: "kydrive-create", origin: ORIGIN, account: USER })).ok, true, "the same link goes on after unlock");
   assert.equal([...db.keys.values()][0]?.locked, true);
+
+  // Lock closes the open account: nothing answers for it until unlock.
+  const sign = { op: "kydrive-sign", origin: ORIGIN, account: USER, method: "GET", path: "/api/x" };
+  assert.equal((await call(store, sign)).ok, true);
+  assert.deepEqual(await call(store, { op: "lock" }), { ok: true });
+  assert.ok(!vault.isOpen(ORIGIN, USER));
+  for (const op of ["kydrive-sign", "kydrive-public", "kydrive-recovery"]) {
+    assert.deepEqual(await call(store, { ...sign, op }), { ok: false, error: "locked" }, op);
+  }
+  await store.unlock(passphraseBytes("correct horse battery staple"));
+  assert.equal((await call(store, sign)).ok, true, "it reopens after unlock");
 
   // Managed config requires a passphrase and none is set: every KyDrive op is refused.
   const fresh = new KeyStore(memoryDb(), fastKdf);

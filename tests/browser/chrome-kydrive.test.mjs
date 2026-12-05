@@ -195,12 +195,22 @@ try {
 
   // 5. An extension page can't drive the relay (only the background can).
   const forged = await settings.evaluate(
-    ({ tabId }) => chrome.tabs.sendMessage(tabId, { type: "kyverify:bg:fetch", method: "GET", path: "/api/devices", headers: {}, session: true }, { frameId: 0 }),
-    { tabId },
+    ({ tabId, origin }) => chrome.tabs.sendMessage(tabId, { type: "kyverify:bg:fetch", origin, method: "GET", path: "/api/devices", headers: {}, session: true }, { frameId: 0 }),
+    { tabId, origin: ORIGIN },
   );
   assert.deepEqual(forged, { ok: false });
+  // From the background itself: its own origin is served (control); a request naming another
+  // origin than the page's (the tab navigated after the check) is refused and never sent.
+  const fromBg = (origin) => sw.evaluate(
+    ({ tabId, origin }) => chrome.tabs.sendMessage(tabId, { type: "kyverify:bg:fetch", origin, method: "GET", path: "/api/devices", headers: {}, session: true }, { frameId: 0 }),
+    { tabId, origin },
+  );
+  assert.equal((await fromBg(ORIGIN))?.status, 200);
+  const sent = kd.state.log.length;
+  assert.deepEqual(await fromBg("https://drive.other.example"), { ok: false });
+  assert.equal(kd.state.log.length, sent, "the refused request reached no server");
   assert.deepEqual(errors, []);
-  console.log("Chromium: an extension page's relay request is refused.");
+  console.log("Chromium: an extension page's relay request is refused; the background's is pinned to the page's origin.");
   console.log("Chromium KyDrive link gate PASSED.");
 } finally {
   await ctx.close();
