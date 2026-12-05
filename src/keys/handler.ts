@@ -80,12 +80,20 @@ async function openKyDrive(store: KeyStore, vault: KyDriveVault, s: Scope): Prom
   await store.use(s, rec.id, (_r, secret) => vault.unlock(s.origin, s.account, secret));
 }
 
-/** Stores the new account bundle and drops any older one for the same scope. */
+/**
+ * Stores the new account bundle and drops any older one for the same scope. If storing fails,
+ * the vault closes: a retry must not find an open account that was never kept.
+ */
 async function keepKyDrive(store: KeyStore, vault: KyDriveVault, s: Scope, secret: Uint8Array): Promise<KeyResponse> {
-  const publicKey = await vault.publicKey();
-  const old = (await store.find(s.origin, "kydrive")).filter((r) => r.account === s.account);
-  await store.put(s, "kydrive", JSON.stringify(publicKey), secret);
-  for (const r of old) await store.delete(s, r.id);
+  let publicKey, id;
+  try {
+    publicKey = await vault.publicKey();
+    id = await store.put(s, "kydrive", JSON.stringify(publicKey), secret);
+  } catch (e) {
+    await vault.close();
+    throw e;
+  }
+  for (const r of await store.find(s.origin, "kydrive")) if (r.account === s.account && r.id !== id) await store.delete(s, r.id);
   return { ok: true, publicKey };
 }
 
@@ -140,6 +148,12 @@ async function handleKyDrive(store: KeyStore, vault: KyDriveVault, op: string, m
     }
     case "kydrive-accounts":
       return { ok: true, accounts: (await store.find(scopeOrigin(msg), "kydrive")).map(({ account, publicKey }) => ({ account, publicKey })) };
+    case "kydrive-cancel": {
+      // Ends a link in progress only: a stored account for the same scope stays.
+      const s = scope(msg);
+      if (vault.isPending(s.origin, s.account)) await vault.close();
+      return { ok: true };
+    }
     case "kydrive-forget": {
       const s = scope(msg);
       for (const r of (await store.find(s.origin, "kydrive")).filter((x) => x.account === s.account)) await store.delete(s, r.id);

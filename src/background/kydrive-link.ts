@@ -238,7 +238,7 @@ export class KyDriveLink {
   }
 
   /**
-   * Cancels a link in progress and forgets its device key. KyDrive refuses a vault-browser
+   * Cancels a link in progress and forgets its device key, but not an account already linked here. KyDrive refuses a vault-browser
    * device's own unlink (DELETE /api/devices/self), so the link page tells the user to remove
    * the device from KyDrive's Devices page; unused, it also expires after 90 days.
    */
@@ -246,7 +246,7 @@ export class KyDriveLink {
     return this.run(async () => {
       const p = this.pending.get(tabId);
       this.pending.delete(tabId);
-      if (p !== undefined) await this.key({ op: "kydrive-forget", origin: p.origin, account: p.account });
+      if (p !== undefined) await this.key({ op: "kydrive-cancel", origin: p.origin, account: p.account });
       return { ok: true };
     });
   }

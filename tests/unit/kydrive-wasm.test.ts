@@ -194,3 +194,31 @@ test("the worker refuses a link it didn't start, and bad paths", async () => {
     assert.deepEqual(await call(store, { op: "kydrive-sign", origin: ORIGIN, account: USER, method: "GET", path }), { ok: false, error: "invalid" }, path);
   }
 });
+
+test("a failed store closes the new key, and cancelling a re-link keeps the linked account", async () => {
+  const db = memoryDb();
+  const store = new KeyStore(db, fastKdf);
+  const commit = db.commit;
+  await call(store, { op: "kydrive-device", origin: ORIGIN });
+  await call(store, { op: "kydrive-link", origin: ORIGIN, link: LINK });
+  db.commit = async () => {
+    throw new Error("quota");
+  };
+  assert.equal((await call(store, { op: "kydrive-create", origin: ORIGIN, account: USER })).ok, false);
+  db.commit = commit;
+  assert.equal((await call(store, { op: "kydrive-create", origin: ORIGIN, account: USER })).ok, false, "a retry can't report a key that was never kept");
+  assert.ok(!vault.isOpen(ORIGIN, USER));
+  assert.equal(db.keys.size, 0);
+
+  await call(store, { op: "kydrive-device", origin: ORIGIN });
+  await call(store, { op: "kydrive-link", origin: ORIGIN, link: LINK });
+  const made = (await call(store, { op: "kydrive-create", origin: ORIGIN, account: USER })) as KeyResponse & { ok: true };
+  assert.ok(made.ok);
+  // A re-link of the same account, cancelled before it makes or restores a key.
+  await call(store, { op: "kydrive-device", origin: ORIGIN });
+  await call(store, { op: "kydrive-link", origin: ORIGIN, link: LINK });
+  assert.deepEqual(await call(store, { op: "kydrive-cancel", origin: ORIGIN, account: USER }), { ok: true });
+  assert.ok(!vault.isPending(ORIGIN, USER), "the pending link is closed");
+  assert.equal(db.keys.size, 1, "the linked account's record stays");
+  assert.deepEqual(await call(store, { op: "kydrive-public", origin: ORIGIN, account: USER }), { ok: true, publicKey: made["publicKey"] });
+});

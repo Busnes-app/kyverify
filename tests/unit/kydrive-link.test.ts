@@ -164,6 +164,13 @@ test("refusals: unverified tab, step-up, a wrong state or redirect, a navigation
   assert.equal(n.enrolled(), null);
   n.setVerified("https://drive.other.example");
   assert.deepEqual(await n.link.create(TAB), { ok: false, error: "no-link" }, "a link stays on its origin");
+
+  const c = harness();
+  c.setEnrolled(KEY);
+  await c.link.start(TAB);
+  assert.deepEqual(await c.link.cancel(TAB), { ok: true });
+  assert.deepEqual(c.keyOps.at(-1), { op: "kydrive-cancel", origin: ORIGIN, account: USER }, "cancel ends only the pending link");
+  assert.ok(!c.keyOps.some((o) => o["op"] === "kydrive-forget"), "an account already linked here stays");
 });
 
 test("the relay takes only same-origin API requests, from the background only", () => {
