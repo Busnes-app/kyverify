@@ -30,6 +30,7 @@ fetch() {
 
 gobuild "$(fetch "$PQWASM_MODULE" "$PQWASM_VERSION" "$PQWASM_SUM")" ./cmd/pqwasm "$out/pqwasm.wasm"
 gobuild "$(fetch "$PGPWASM_MODULE" "$PGPWASM_VERSION" "$PGPWASM_SUM")" ./cmd/pgpwasm "$out/kypost-pgp.wasm"
+gobuild "$(fetch "$KYDRIVE_MODULE" "$KYDRIVE_VERSION" "$KYDRIVE_SUM")" ./cmd/vault-browser "$out/kydrive-vault.wasm"
 gobuild "$here/kyvcrypto" . "$out/kyvcrypto.wasm"
 cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" "$out/wasm_exec.js"
 

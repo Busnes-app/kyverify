@@ -19,6 +19,7 @@ Firefox** (the runner's Firefox through geckodriver, `npm run test:browser:firef
 | **Reports** | `report.test.ts`, `controller.test.ts`, `settings.test.ts` | Unit | Unit |
 | **Reproducibility:** two clean builds on different hosts give identical packages; a store package matches its tag | CI `reproducible-build` (x64 and arm64 runners) and `reproducible-compare`; `npm run verify:reproducible`; `compareStoreZipBuffers` in `build-manifests.test.ts` | Pass | Pass |
 | **Key store (design §6):** keys never leave the key worker; per-(origin, account) separation; the unlock passphrase | `chrome-keys.test.mjs`, `firefox-keys.test.mjs`: all five kinds (hybridsig, X-Wing, age, OpenPGP v6, Olm) generate in the worker; no reply carries any part of a private key (each is recovered from IndexedDB and searched for); a content script's and an extension page's key requests create nothing; another origin or account gets `not-found`; with a passphrase set, the device key alone opens no key, lock (on Chrome, closing the offscreen document) refuses use, a wrong passphrase is refused. Unit: `keystore.test.ts` (AAD binding, zeroing, policy), `keys-wasm.test.ts` (Argon2id and wrap vectors from OpenSSL) | Pass | Pass |
+| **KyDrive device link (design §6):** KyVerify links as its own device; its keys stay in the worker; the page sees nothing; only the background drives the relay | `chrome-kydrive.test.mjs` (through the link page), `firefox-kydrive.test.mjs` (the same steps as the link page sends them), against a fake KyDrive that checks the session and CSRF token on the approval, PKCE and its own origin on the token exchange, KyDrive's origin rule, no cookie and a P-256 device signature (node:crypto, fresh nonce) on every vault request. A new account links and enrolls; the recovery key is shown once; the page's own JavaScript records no request; the stored `kydrive` record holds the only copy of the sealed keys, and no reply carries it or the device token; the page-held device and the page's key are removed; with the store locked the step answers `locked` and the link page asks for the passphrase; the recovery key opens the account on a second link; an extension page's relay request is refused. Unit: `kydrive-wasm.test.ts` (KyDrive's real wasm: signatures checked against KyDrive's wire format, reopen from the store, recovery restore, a wrong recovery key or a locked store stores nothing, per-(origin, account)), `kydrive-link.test.ts` (an unverified tab sends nothing; step-up; a wrong state or redirect makes no device; a navigation ends the link; the relay's path, header and sender checks) | Pass | Pass |
 | **Reproducible wasm** | CI `wasm` on x64 and arm64: each build from `wasm/pins` must equal `wasm/SHA256SUMS`; `npm run build` refuses any other bytes | Pass | Pass |
 | **Steward, signed policy** | Phase 3, not built | — | — |
 
@@ -47,6 +48,11 @@ Firefox** (the runner's Firefox through geckodriver, `npm run test:browser:firef
 ## Unproven
 
 - Edge, on any gate.
+- The KyDrive link against a real kydrive-server: the gates use a fake that mirrors its rules
+  (cited in `tests/browser/kydrive-fake.mjs`). KyDrive's own vault wasm is the real one.
+- KyDrive refuses a vault-browser device's own unlink (`DELETE /api/devices/self`), so
+  "remove from this browser" deletes KyVerify's keys and asks the user to remove the device
+  in KyDrive's Devices page.
 - Firefox keeps the unlock only while its background page is alive. When Firefox suspends
   an idle background page, the worker goes with it, and the next key use asks again.
 - The full 16-kind matrix on Firefox (its body hashing covers the files; the in-page

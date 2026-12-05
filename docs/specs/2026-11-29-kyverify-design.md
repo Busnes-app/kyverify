@@ -675,6 +675,12 @@ here).
   and account. When KyVerify first meets an account, it links as a new device: the extension
   spec's device link (`kydrive:docs/superpowers/specs/2026-11-28-vault-browser-extension.md`,
   "Device link and editing"), approved from an existing device or the recovery key.
+  Built for KyDrive (Dec 2026): KyVerify runs KyDrive's own `cmd/vault-browser` wasm in the
+  key worker and links a `vault-browser` device through KyDrive's PKCE approval, from its link
+  page. Its requests go through the verified tab's content script, so they carry KyDrive's
+  origin and KyDrive needs no change. A new account's vault key is made there; an existing one
+  opens with its recovery key. KyDrive's sealed bundle is stored under a random passphrase
+  KyVerify keeps, so the unlock passphrase below is the only one the user types.
 - **It never imports keys a page held** (owner Q5). Those keys were exposed to server-served
   code, and importing them would carry that exposure into KyVerify. If the account has a
   `page` device in this browser, KyVerify offers to remove it after linking.

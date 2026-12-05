@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>{{kyverify}} — Link to {{kydrive}}</title>
+    <link rel="stylesheet" href="common.css" />
+  </head>
+  <body class="page-body">
+    <header class="top-bar">
+      <div class="brand">
+        <img src="../icons/shield-grey-32.png" alt="" />
+        <span>{{kyverify}} — Link to {{kydrive}}</span>
+      </div>
+    </header>
+
+    <section class="card">
+      <h2>{{kydrive}} on <span id="origin" class="mono"></span></h2>
+      <p class="muted">
+        {{kyverify}} links as its own device and keeps your vault key here, out of the web page.
+        It never copies a key the page held.
+      </p>
+      <ul id="accounts" class="spacer"></ul>
+      <p id="message" class="spacer hidden" role="status"></p>
+    </section>
+
+    <section id="unlock-card" class="card hidden">
+      <h2>Unlock {{kyverify}}</h2>
+      <p class="muted">Enter your unlock passphrase to continue.</p>
+      <form id="unlock-form" class="row spacer">
+        <input id="unlock-input" type="password" autocomplete="current-password" aria-label="Unlock passphrase" required />
+        <button type="submit" class="primary">Unlock</button>
+      </form>
+    </section>
+
+    <section id="start-card" class="card hidden">
+      <h2>Link this browser</h2>
+      <p class="muted">
+        Stay signed in to {{kydrive}} in that tab. {{kydrive}} may first ask you to confirm it's you.
+      </p>
+      <button id="start" type="button" class="primary spacer">Link this browser</button>
+    </section>
+
+    <section id="confirm-card" class="card hidden">
+      <h2>Is this your account?</h2>
+      <dl class="kv">
+        <dt>Account</dt>
+        <dd id="confirm-name"></dd>
+        <dt>Account ID</dt>
+        <dd id="confirm-id" class="mono"></dd>
+        <dt>Server</dt>
+        <dd id="confirm-origin" class="mono"></dd>
+      </dl>
+      <p id="confirm-new" class="muted spacer hidden">
+        This account has no vault key yet. {{kyverify}} will make one and show its recovery key once.
+      </p>
+      <form id="restore-form" class="spacer hidden">
+        <p class="muted">
+          This account already has a vault key. Enter its recovery key to use it in {{kyverify}}.
+        </p>
+        <div class="row spacer">
+          <input id="recovery-input" type="text" autocomplete="off" spellcheck="false" aria-label="Recovery key" required />
+          <button type="submit" class="primary">Use recovery key</button>
+        </div>
+      </form>
+      <div class="row spacer">
+        <button id="create" type="button" class="primary hidden">Yes, make my vault key</button>
+        <button id="cancel" type="button">Not my account</button>
+      </div>
+    </section>
+
+    <section id="recovery-card" class="card hidden">
+      <h2>Your recovery key</h2>
+      <p>
+        Write it down and keep it safe. It is shown only now, and it is the only way to restore
+        your vault key if you lose every linked device.
+      </p>
+      <p id="recovery-key" class="mono spacer"></p>
+      <p class="muted">Key fingerprint: <span id="fingerprint" class="mono"></span></p>
+      <button id="recovery-done" type="button" class="primary spacer">I've saved it</button>
+    </section>
+
+    <section id="page-card" class="card hidden">
+      <h2>Remove the web page's own device?</h2>
+      <p class="muted">
+        The {{kydrive}} web page linked this browser before. Its key was exposed to code the
+        server sent. Remove that device so only {{kyverify}} holds your key here.
+      </p>
+      <ul id="page-devices" class="spacer"></ul>
+      <button id="page-skip" type="button" class="spacer">Keep it</button>
+    </section>
+
+    <script type="module" src="link.js"></script>
+  </body>
+</html>

@@ -195,6 +195,7 @@ function createFakeApiForSettings(options: {
     tabs: {
       query: async () => [],
       create: async () => ({ id: 99 }),
+      sendMessage: async () => undefined,
       onRemoved: { addListener: () => {} },
     },
     browsingData: {

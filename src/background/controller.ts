@@ -39,6 +39,7 @@ import {
   lookupExpectedHash,
 } from "../core/firefox-verifier.js";
 import { KeyCoreClient } from "./keycore.js";
+import { KyDriveLink } from "./kydrive-link.js";
 import { EMPTY_MANAGED_CONFIG, type ManagedConfig } from "../core/managed-config.js";
 import {
   floorKey,
@@ -150,6 +151,8 @@ export class KyVerifyController {
   private readonly isFirefox: boolean;
   /** The key worker (design §6); part (b)'s device link and page verbs call it. */
   readonly keyCore: KeyCoreClient;
+  /** KyDrive device link, driven by KyVerify's link page (kydrive-link.ts). */
+  readonly kydriveLink: KyDriveLink;
   private readonly trustAnchors: TrustAnchors;
   private readonly reportPins: ReportEndpointPins;
   private readonly fetchFn: FetchLike;
@@ -247,6 +250,16 @@ export class KyVerifyController {
     this.browserInfo = options.browserInfo ?? detectBrowserInfo();
     this.isFirefox = this.browserInfo.name === "firefox";
     this.keyCore = new KeyCoreClient(api, this.isFirefox, () => this.managedConfig.require_unlock_passphrase);
+    this.kydriveLink = new KyDriveLink({
+      keyCore: (req) => this.keyCore.call(req),
+      relay: (tabId, msg) => {
+        // The top frame only; on Chrome, only the document whose verdict was checked.
+        const doc = this.verdicts.getActiveDocumentId(tabId);
+        const chromeDoc = !this.isFirefox && doc !== null && !doc.startsWith("nav-") ? { documentId: doc } : {};
+        return this.api.tabs.sendMessage(tabId, msg, { frameId: 0, ...chromeDoc });
+      },
+      verifiedOrigin: (tabId) => this.verifiedKyDriveOrigin(tabId),
+    });
     this.fetchFn = options.fetchFn ?? globalThis.fetch.bind(globalThis);
     this.feedBaseUrl = options.feedBaseUrl ?? RELEASE_FEED_BASE_URL;
     this.nowMs = options.nowMs ?? (() => Date.now());
@@ -1126,6 +1139,13 @@ export class KyVerifyController {
     };
   }
 
+  /** The tab's origin while its top document is a verified KyDrive release on a granted origin. */
+  private verifiedKyDriveOrigin(tabId: number): string | null {
+    const v = this.verdicts.getActiveTabVerdict(tabId);
+    if (v?.kind !== "verified" || v.app !== "kydrive-web" || !this.grantedEnrolledOrigins.has(v.origin)) return null;
+    return v.origin;
+  }
+
   private isPrivilegedExtensionUiSender(sender: ExtensionMessageSender): boolean {
     if (sender.id !== this.api.runtime.id) {
       return false;
@@ -1468,6 +1488,7 @@ export class KyVerifyController {
       this.disconnectPortsForTab(tabId);
       this.verdicts.clearTab(tabId);
       this.verbLimiter.clearTab(tabId);
+      this.kydriveLink.tabClosed(tabId);
       this.pendingMainFramePolicyByTab.delete(tabId);
       this.inFlightFirefoxMainFrameByTab.delete(tabId);
       this.pendingFirefoxCommitByTab.delete(tabId);
@@ -2858,6 +2879,33 @@ export class KyVerifyController {
     return this.handleUiMessage(type, msg);
   }
 
+  /** KyVerify's link page; the background builds every request itself (kydrive-link.ts). */
+  private handleKyDriveUi(msg: Record<string, unknown>): Promise<unknown> {
+    const tabId = msg["tabId"];
+    if (typeof tabId !== "number" || !Number.isInteger(tabId) || tabId < 0) return Promise.resolve({ ok: false, error: "invalid" });
+    const link = this.kydriveLink;
+    switch (msg["step"]) {
+      case "status":
+        return link.status(tabId);
+      case "start":
+        return link.start(tabId);
+      case "create":
+        return link.create(tabId);
+      case "restore":
+        return link.restore(tabId, msg["recovery"]);
+      case "cancel":
+        return link.cancel(tabId);
+      case "page-devices":
+        return link.pageDevices(tabId, msg["account"]);
+      case "remove-page-device":
+        return link.removePageDevice(tabId, msg["account"], msg["id"]);
+      case "forget":
+        return link.forget(tabId, msg["account"]);
+      default:
+        return Promise.resolve({ ok: false, error: "invalid" });
+    }
+  }
+
   private async handleUiMessage(
     type: string,
     msg: Record<string, unknown>,
@@ -2915,6 +2963,7 @@ export class KyVerifyController {
           ok: true,
           browser: this.browserInfo,
           version: this.api.runtime.getManifest().version,
+          tabId,
           origin,
           enrolled,
           hostPermissionGranted,
@@ -3368,6 +3417,8 @@ export class KyVerifyController {
       }
 
       // The unlock passphrase (design §6). The passphrase goes straight to the key worker.
+      case "kyverify:ui:kydrive":
+        return this.handleKyDriveUi(msg);
       case "kyverify:ui:keys-status":
         return this.keyCore.call({ op: "status" });
       case "kyverify:ui:keys-unlock":

@@ -19,6 +19,7 @@ interface PopupStateResponse {
   readonly ok: boolean;
   readonly browser: { readonly name: SupportedBrowserKind; readonly majorVersion: string };
   readonly version: string;
+  readonly tabId?: number;
   readonly origin: string | null;
   readonly enrolled: EnrolledOrigin | null;
   readonly hostPermissionGranted: boolean;
@@ -174,6 +175,14 @@ async function initPopup(): Promise<void> {
       addMetaRow(verdictMeta, "Commit", verdict.commit.slice(0, 12), true);
       addMetaRow(verdictMeta, "Origin", verdict.origin, true);
       verdictMeta.classList.remove("hidden");
+      if (verdict.app === "kydrive-web" && typeof resp.tabId === "number") {
+        // Linking runs only in KyVerify's own page (design §6), for this tab's account.
+        const tabId = resp.tabId;
+        document.getElementById("link-actions")?.classList.remove("hidden");
+        document.getElementById("open-link")?.addEventListener("click", () => {
+          void api.tabs.create({ url: api.runtime.getURL(`ui/link.html?tab=${tabId}`) });
+        });
+      }
     } else if (verdict?.kind === "outdated-release") {
       verdictBanner.className = "banner banner-warn";
       if (brandIcon) brandIcon.src = "../icons/shield-amber-32.png";

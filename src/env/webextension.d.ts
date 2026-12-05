@@ -172,6 +172,11 @@ export interface WebExtensionApi {
       readonly currentWindow?: boolean;
     }): Promise<Array<{ readonly id?: number; readonly url?: string }>>;
     create(createProperties: { readonly url: string }): Promise<{ readonly id?: number }>;
+    sendMessage(
+      tabId: number,
+      message: unknown,
+      options?: { readonly frameId?: number; readonly documentId?: string },
+    ): Promise<unknown>;
     readonly onRemoved: {
       addListener(cb: (tabId: number) => void): void;
     };
