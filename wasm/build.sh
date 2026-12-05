@@ -53,7 +53,8 @@ if [ "$(uname -m)" = x86_64 ] && [ -z "${KYV_RUST_IN_DOCKER-}" ]; then
   )
 else
   # The same build in the pinned x86_64 image (emulated on arm64), with the same path remaps.
-  docker run --rm --platform linux/amd64 -v "$crate:/kycrypto:z" -w /kycrypto "$RUST_IMAGE" sh -ec '
+  # One thread each for rustup and cargo: qemu-user crashes on rustup's threaded I/O.
+  docker run --rm --platform linux/amd64 -e RUSTUP_IO_THREADS=1 -e CARGO_BUILD_JOBS=1 -v "$crate:/kycrypto:z" -w /kycrypto "$RUST_IMAGE" sh -ec '
     sysroot=$(rustc --print sysroot)
     export RUSTFLAGS="--remap-path-prefix=/kycrypto=/kycrypto --remap-path-prefix=$CARGO_HOME=/cargo --remap-path-prefix=$sysroot=/rust"
     cargo build -q --release --locked --target wasm32-unknown-unknown
