@@ -150,6 +150,7 @@ function createFakeExtensionApi(options: {
     tabs: {
       query: async () => [activeTab],
       create: async () => ({ id: 2 }),
+      sendMessage: async () => undefined,
       onRemoved: { addListener: () => {} },
     },
     browsingData: {

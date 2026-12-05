@@ -182,9 +182,10 @@ test("the relay takes only same-origin API requests, from the background only", 
     assert.equal(parseRelayFetch(bad), null, JSON.stringify(bad));
   }
   assert.equal(parseRelayPageKey({ type: "kyverify:bg:page-vault-key", user: "u", clear: "yes" }), null);
-  const bg = ["chrome-extension://id/background.js"];
-  assert.ok(isBackgroundSender({ id: "id", url: bg[0] }, "id", bg));
-  assert.ok(!isBackgroundSender({ id: "id", url: bg[0], tab: { id: 1 } }, "id", bg), "a content script");
+  const url = "chrome-extension://id/background.js";
+  const bg = [url];
+  assert.ok(isBackgroundSender({ id: "id", url }, "id", bg));
+  assert.ok(!isBackgroundSender({ id: "id", url, tab: { id: 1 } }, "id", bg), "a content script");
   assert.ok(!isBackgroundSender({ id: "id", url: "chrome-extension://id/ui/popup.html" }, "id", bg), "a UI page");
-  assert.ok(!isBackgroundSender({ id: "other", url: bg[0] }, "id", bg), "another extension");
+  assert.ok(!isBackgroundSender({ id: "other", url }, "id", bg), "another extension");
 });

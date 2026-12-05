@@ -62,7 +62,8 @@ async function relayFetch(req: RelayFetch): Promise<RelayReply> {
     cache: "no-store",
     redirect: "error",
   });
-  const bytes = new Uint8Array(await res.arrayBuffer());
+  // Firefox: the body belongs to another compartment; a structured clone makes it ours.
+  const bytes = new Uint8Array(structuredClone(await res.arrayBuffer()));
   if (bytes.length > RELAY_MAX_BODY) return { ok: false };
   return { ok: true, status: res.status, body: bytesToBase64(bytes) };
 }

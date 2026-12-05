@@ -153,7 +153,7 @@ try {
 
   // 1. A new account.
   kd.state.stepUp = false;
-  assert.deepEqual(await step("start"), { ok: false, error: "step-up", method: "password" });
+  assert.deepEqual(await step("start"), { ok: false, error: "step-up", method: "password" }, `KyDrive saw: ${kd.state.log.join(", ")} refused ${kd.state.refused}`);
   kd.state.stepUp = true;
   const started = await step("start");
   assert.deepEqual(started, { ok: true, origin: ORIGIN, account: USER, name: "alice", existing: false }, `KyDrive refused: ${kd.state.refused}`);

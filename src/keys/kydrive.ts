@@ -158,6 +158,8 @@ export class KyDriveVault {
 
   private stored(origin: string, account: string, secret: KyDriveSecret): Uint8Array {
     this.open = { origin, account, stored: true };
+    // A pending recovery belongs to the key it was sealed to, not to this new one.
+    this.pendingRecovery.delete(`${origin}\n${account}`);
     return new TextEncoder().encode(JSON.stringify(secret));
   }
 

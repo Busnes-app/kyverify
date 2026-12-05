@@ -136,7 +136,7 @@ test("a wrong recovery key, and a locked or required passphrase, store nothing",
   await call(store, { op: "kydrive-link", origin: ORIGIN, link: LINK });
   const made = (await call(store, { op: "kydrive-create", origin: ORIGIN, account: USER })) as KeyResponse & { ok: true };
   const rec = (await call(store, { op: "kydrive-recovery", origin: ORIGIN, account: USER })) as KeyResponse & { ok: true };
-  assert.ok(made.ok && rec.ok);
+  assert.ok(made.ok && rec.ok, JSON.stringify([made, rec]));
   db.keys.clear();
 
   await call(store, { op: "kydrive-device", origin: ORIGIN });
