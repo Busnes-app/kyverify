@@ -52,13 +52,20 @@ if [ "$(uname -m)" = x86_64 ] && [ -z "${KYV_RUST_IN_DOCKER-}" ]; then
     cargo build -q --release --locked --target wasm32-unknown-unknown
   )
 else
-  # The same build in the pinned x86_64 image (emulated on arm64), with the same path remaps.
-  # One thread each for rustup and cargo: qemu-user crashes on rustup's threaded I/O.
-  docker run --rm --platform linux/amd64 -e RUSTUP_IO_THREADS=1 -e CARGO_BUILD_JOBS=1 -v "$crate:/kycrypto:z" -w /kycrypto "$RUST_IMAGE" sh -ec '
-    sysroot=$(rustc --print sysroot)
-    export RUSTFLAGS="--remap-path-prefix=/kycrypto=/kycrypto --remap-path-prefix=$CARGO_HOME=/cargo --remap-path-prefix=$sysroot=/rust"
-    cargo build -q --release --locked --target wasm32-unknown-unknown
-    chown -R '"$(id -u):$(id -g)"' target'
+  # The same build with the pinned image's x86_64 rustc (emulated on arm64). Every download
+  # happens natively first (qemu-user crashes in rustup): the wasm32 std, which is the same
+  # for every host, and the crates, into a throwaway CARGO_HOME. The container runs offline.
+  (cd "$crate" && rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown >/dev/null)
+  cp -r "$(cd "$crate" && rustc --print sysroot)/lib/rustlib/wasm32-unknown-unknown" "$work/wasm32-std"
+  (cd "$crate" && CARGO_HOME=$work/cargo cargo fetch -q --locked)
+  docker run --rm --platform linux/amd64 -v "$crate:/kycrypto:z" -v "$work/cargo/registry:/usr/local/cargo/registry:z" \
+    -v "$work/wasm32-std:/wasm32-std:ro,z" -w /kycrypto "$RUST_IMAGE" sh -ec '
+    t=/usr/local/rustup/toolchains/'"$RUST_TOOLCHAIN"'-x86_64-unknown-linux-gnu
+    ln -s /wasm32-std "$t/lib/rustlib/wasm32-unknown-unknown"
+    export PATH=$t/bin:$PATH RUSTC=$t/bin/rustc
+    export RUSTFLAGS="--remap-path-prefix=/kycrypto=/kycrypto --remap-path-prefix=$CARGO_HOME=/cargo --remap-path-prefix=$t=/rust"
+    trap "chown -R '"$(id -u):$(id -g)"' target /usr/local/cargo/registry" EXIT
+    "$t/bin/cargo" build -q --release --locked --offline --target wasm32-unknown-unknown'
 fi
 # Cargo hashes symbol names into the name section; the producers section names tool versions.
 wasm-bindgen --target web --out-dir "$out" --out-name kycrypto --remove-name-section --remove-producers-section \
