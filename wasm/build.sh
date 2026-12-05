@@ -42,32 +42,16 @@ git -C "$src" -c advice.detachedHead=false checkout -q FETCH_HEAD
 crate=$src/web/crypto
 grep -qx "channel = \"$RUST_TOOLCHAIN\"" "$crate/rust-toolchain.toml" || { echo "vodozemac: toolchain is not $RUST_TOOLCHAIN" >&2; exit 1; }
 [ "$(wasm-bindgen --version)" = "wasm-bindgen $WASM_BINDGEN" ] || { echo "need wasm-bindgen-cli $WASM_BINDGEN" >&2; exit 1; }
-if [ "$(uname -m)" = x86_64 ] && [ -z "${KYV_RUST_IN_DOCKER-}" ]; then
-  (
-    cd "$crate"
-    rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown >/dev/null
-    cargo_home=${CARGO_HOME:-$HOME/.cargo}
-    sysroot=$(rustc --print sysroot)
-    export RUSTFLAGS="--remap-path-prefix=$PWD=/kycrypto --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$sysroot=/rust"
+(
+  cd "$crate"
+  rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown >/dev/null
+  cargo_home=${CARGO_HOME:-$HOME/.cargo}
+  sysroot=$(rustc --print sysroot)
+  export RUSTFLAGS="--remap-path-prefix=$PWD=/kycrypto --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$sysroot=/rust"
+  KYV_REAL_RUSTC=$(rustup which rustc) KYV_PIN_HOST=$RUST_PIN_HOST RUSTC=$here/rustc-pin-host \
     cargo build -q --release --locked --target wasm32-unknown-unknown
-  )
-else
-  # The same build with the pinned image's x86_64 rustc (emulated on arm64). Every download
-  # happens natively first (qemu-user crashes in rustup): the wasm32 std, which is the same
-  # for every host, and the crates, into a throwaway CARGO_HOME. The container runs offline.
-  (cd "$crate" && rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown >/dev/null)
-  cp -r "$(cd "$crate" && rustc --print sysroot)/lib/rustlib/wasm32-unknown-unknown" "$work/wasm32-std"
-  (cd "$crate" && CARGO_HOME=$work/cargo cargo fetch -q --locked)
-  docker run --rm --platform linux/amd64 -v "$crate:/kycrypto:z" -v "$work/cargo/registry:/usr/local/cargo/registry:z" \
-    -v "$work/wasm32-std:/wasm32-std:ro,z" -w /kycrypto "$RUST_IMAGE" sh -ec '
-    t=/usr/local/rustup/toolchains/'"$RUST_TOOLCHAIN"'-x86_64-unknown-linux-gnu
-    ln -s /wasm32-std "$t/lib/rustlib/wasm32-unknown-unknown"
-    export PATH=$t/bin:$PATH RUSTC=$t/bin/rustc
-    export RUSTFLAGS="--remap-path-prefix=/kycrypto=/kycrypto --remap-path-prefix=$CARGO_HOME=/cargo --remap-path-prefix=$t=/rust"
-    trap "chown -R '"$(id -u):$(id -g)"' target /usr/local/cargo/registry" EXIT
-    "$t/bin/cargo" build -q --release --locked --offline --target wasm32-unknown-unknown'
-fi
-# Cargo hashes symbol names into the name section; the producers section names tool versions.
+)
+# Drop the name and producers sections: symbol names and tool versions, not code.
 wasm-bindgen --target web --out-dir "$out" --out-name kycrypto --remove-name-section --remove-producers-section \
   "$crate/target/wasm32-unknown-unknown/release/kymessages_crypto.wasm"
 rm -f "$out"/*.d.ts "$out/.gitignore"

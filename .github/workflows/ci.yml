@@ -35,10 +35,6 @@ jobs:
           . wasm/pins
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
           cargo +"$RUST_TOOLCHAIN" install --locked wasm-bindgen-cli --version "$WASM_BINDGEN"
-      # The Rust step runs the pinned x86_64 image under QEMU on arm64 (see wasm/pins); binfmt qemu-v10.0.4.
-      - name: QEMU for x86_64 containers
-        if: runner.arch == 'ARM64'
-        run: docker run --privileged --rm tonistiigi/binfmt@sha256:8f58e6214f4cc9dc83ce8f5acad1ece508eb6b20e696a8c1e9f274481982c541 --install amd64
       - name: Build and check against wasm/SHA256SUMS
         run: bash wasm/build.sh
       # Uploaded even on a mismatch, so the two hosts' bytes can be compared.

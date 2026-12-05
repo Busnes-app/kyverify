@@ -28,12 +28,13 @@ against the committed `wasm/SHA256SUMS`:
   equal the `kycrypto.js` KyMessages tracks.
 
 Go wasm is built with `-trimpath -buildvcs=false -ldflags='-s -w -buildid='`, and is identical
-on any host. Rust paths are remapped as KyMessages does, but Cargo hashes `rustc -vV`, which names
-the host, into every crate's metadata, so the Rust step gives the same bytes only on an x86_64
-host. Elsewhere (arm64) `wasm/build.sh` runs it in the pinned x86_64 `rust` image under QEMU
-(set `KYV_RUST_IN_DOCKER=1` to use the image on x86_64 too; it gives the same bytes).
-`wasm-bindgen` then runs natively and drops the name and producers sections. CI builds on x64
-and arm64, and both must match. `npm run build`
+on any host. Rust paths are remapped as KyMessages does. Cargo also hashes `rustc -vV`, which
+names the host, into every crate's metadata, and so into the code: an arm64 host gave different
+bytes. `wasm/rustc-pin-host` answers that one query with the host `wasm/pins` names
+(`x86_64-unknown-linux-gnu`); everything else goes to the real rustc. An x86_64 host that
+reports itself as aarch64 reproduces the arm64 bytes exactly, which shows this is the only host
+input. `wasm-bindgen` drops the name and producers sections. CI builds on x64 and arm64, and
+both must match. `npm run build`
 refuses any `wasm/out` file that differs from `wasm/SHA256SUMS`. To move a pin, edit `wasm/pins`,
 run `bash wasm/build.sh --update`, and review the new sums.
 

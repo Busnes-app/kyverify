@@ -13,8 +13,6 @@ PGPWASM_SUM=h1:2srWL9Zsvjq1KuKqXpmPlWV7GMHSkROftOE0kBRwpYg=
 VODOZEMAC_REPO=https://github.com/Busnes-app/KyMessages-Native
 VODOZEMAC_COMMIT=b92dc9f997c5d8f0338e21e6a563b9cb469de258
 RUST_TOOLCHAIN=1.99.0
-# Cargo hashes `rustc -vV`, which names the host, into every crate's metadata, so the Rust
-# step only gives the same bytes on an x86_64 host. Elsewhere (arm64) it runs this x86_64
-# image (rust:1.99.0-slim-bookworm, linux/amd64) under QEMU.
-RUST_IMAGE=docker.io/library/rust@sha256:ba81bc3eaa4422af576c0262515d96b0111a628a6ccc2c86557cf55c9a4bbee0
+# The host Cargo hashes into crate metadata (see wasm/rustc-pin-host).
+RUST_PIN_HOST=x86_64-unknown-linux-gnu
 WASM_BINDGEN=0.2.130
