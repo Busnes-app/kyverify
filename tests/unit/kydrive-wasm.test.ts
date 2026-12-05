@@ -107,6 +107,13 @@ test("link, sign, make the vault key, lock and reopen it, all in KyDrive's wasm"
     assert.ok(!text.includes(secret.p) && !text.includes(secret.s.slice(0, 64)), "no reply carries the stored passphrase or bundle");
   }
 
+  // A bundle stored under another account doesn't open as that account.
+  await vault.close();
+  const moved = new TextEncoder().encode(JSON.stringify(secret));
+  await store.put({ origin: ORIGIN, account: "mallory" }, "kydrive", "{}", moved);
+  assert.equal((await call(store, { op: "kydrive-public", origin: ORIGIN, account: "mallory" })).ok, false);
+  await call(store, { op: "kydrive-forget", origin: ORIGIN, account: "mallory" });
+
   // A fresh worker: the vault reopens from the store alone, with the same device key.
   await vault.close();
   const resigned = await run({ op: "kydrive-sign", origin: ORIGIN, account: USER, method: "GET", path: `/api/vault-keys/${USER}` });
