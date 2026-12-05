@@ -15,7 +15,7 @@
  * 5. Nothing but the background can drive the relay: an extension page's request is refused.
  */
 
-/* global indexedDB, TextEncoder, crypto, chrome, localStorage, document */
+/* global indexedDB, TextEncoder, TextDecoder, crypto, localStorage, document */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

@@ -15,7 +15,7 @@
  * Needs Firefox (or FIREFOX_BIN) and GECKODRIVER, as firefox-extension.test.mjs does.
  */
 
-/* global browser, indexedDB, TextEncoder, TextDecoder, crypto, localStorage */
+/* global indexedDB, TextEncoder, TextDecoder, crypto */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -146,7 +146,8 @@ try {
   };
   const ready = await inPage("const done = arguments[0]; const t = Date.now(); (function wait() { if (window.__READY_STATUS || Date.now() - t > 10000) done(window.__READY_STATUS ?? null); else setTimeout(wait, 100); })();");
   assert.equal(ready?.verified, true, "the KyDrive page must verify");
-  const tabId = await inExt(async (o) => (await browser.tabs.query({ url: `${o}/*` })).at(0)?.id, ORIGIN);
+  // Firefox match patterns take no port, so find the tab by URL.
+  const tabId = await inExt(async (o) => (await browser.tabs.query({})).find((t) => t.url?.startsWith(`${o}/`))?.id, ORIGIN);
   assert.equal(typeof tabId, "number");
   const step = (name, extra = {}) => ui({ type: "kyverify:ui:kydrive", tabId, step: name, ...extra });
 

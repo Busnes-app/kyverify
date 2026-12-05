@@ -12,7 +12,7 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { pathToFileURL, URLSearchParams } from "node:url";
 import * as esbuild from "esbuild";
 
 export const USER = "0b6f2a6e-3c4d-4e5f-8a9b-0c1d2e3f4a5b";

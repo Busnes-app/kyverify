@@ -15,10 +15,10 @@
  */
 
 import { PRODUCT_NAME } from "../config/brand.js";
-import { base64ToBytes, bytesToBase64, bytesToBase64Url, bytesToHex, randomBytes, sha256, utf8ToBytes } from "../core/bytes.js";
+import { base64ToBytes, bytesToBase64, bytesToBase64Url, bytesToHex, hasControlChars, randomBytes, sha256, utf8ToBytes } from "../core/bytes.js";
 import type { KeyResponse } from "../keys/handler.js";
 import { parseVaultPublicKey, type VaultPublicKey } from "../keys/kydrive.js";
-import { RELAY_FETCH, RELAY_PAGE_KEY, type RelayFetch, type RelayPageKey, type RelayReply } from "../protocol/relay.js";
+import { RELAY_FETCH, RELAY_PAGE_KEY, type RelayFetch, type RelayPageKey } from "../protocol/relay.js";
 
 export interface KyDriveLinkDeps {
   keyCore(request: Record<string, unknown>): Promise<KeyResponse>;
@@ -45,7 +45,7 @@ class LinkError extends Error {
 }
 
 const DEVICE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
-const NAME_RE = /^[^\x00-\x1f\x7f]{1,256}$/;
+const NAME_MAX = 256;
 
 function json(text: string): unknown {
   try {
@@ -179,7 +179,7 @@ export class KyDriveLink {
         link: { token: t?.["token"], user_id: t?.["user_id"], org_id: t?.["org_id"] },
       });
       const account = String(linked["account"]);
-      const name = typeof t?.["user"] === "string" && NAME_RE.test(t["user"]) ? t["user"] : account;
+      const name = typeof t?.["user"] === "string" && t["user"] !== "" && t["user"].length <= NAME_MAX && !hasControlChars(t["user"]) ? t["user"] : account;
 
       const keys = await this.signed(tabId, origin, account, "GET", `/api/vault-keys/${encodeURIComponent(account)}`);
       if (keys.status !== 404) KyDriveLink.ok(keys);
