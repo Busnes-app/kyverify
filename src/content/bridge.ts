@@ -12,10 +12,12 @@
  * 3. Re-check verification state on bfcache restore (pageshow.persisted).
  * 4. Perform the one-time kyverify:hello -> MessageChannel handshake ONLY when
  *    background confirms this exact document is verified.
+ * 5. Carry the background's own KyDrive API requests (protocol/relay.ts), top frame only.
  */
 
 import { getExtensionApi } from "../background/api.js";
 import { sanitizeResourcePath } from "../core/report.js";
+import { base64ToBytes, bytesToBase64, toBufferSource } from "../core/bytes.js";
 import type { ExtensionPort } from "../env/webextension.d.ts";
 import {
   NOTICE_PROTOCOL_VERSION,
@@ -25,8 +27,68 @@ import {
   type ExtensionReadyMessage,
   type VerifiedPageStatus,
 } from "../protocol/notice-contract.js";
+import {
+  isBackgroundSender,
+  pageVaultKeyNames,
+  parseRelayFetch,
+  parseRelayPageKey,
+  RELAY_MAX_BODY,
+  type RelayFetch,
+  type RelayReply,
+} from "../protocol/relay.js";
 
 const PAGE_PORT_NAME = "kyverify-page-bridge";
+
+function cookie(name: string): string {
+  for (const part of document.cookie.split(";")) {
+    const [k, ...v] = part.trim().split("=");
+    if (k === name) return decodeURIComponent(v.join("="));
+  }
+  return "";
+}
+
+async function relayFetch(req: RelayFetch): Promise<RelayReply> {
+  const headers = new Headers(req.headers);
+  // KyDrive's double-submit CSRF cookie (kydrive web/src/api.ts).
+  const csrf = cookie("__Host-ky_csrf") || cookie("ky_csrf");
+  if (req.session && req.method !== "GET" && csrf !== "") headers.set("X-CSRF-Token", csrf);
+  const body = req.body === undefined ? undefined : base64ToBytes(req.body);
+  if (body === null) return { ok: false };
+  const res = await fetch(req.path, {
+    method: req.method,
+    headers,
+    ...(body !== undefined ? { body: toBufferSource(body) } : {}),
+    credentials: req.session ? "same-origin" : "omit",
+    cache: "no-store",
+    redirect: "error",
+  });
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (bytes.length > RELAY_MAX_BODY) return { ok: false };
+  return { ok: true, status: res.status, body: bytesToBase64(bytes) };
+}
+
+/** 5. The background's KyDrive requests (protocol/relay.ts); nothing else may send them. */
+function initRelay(api: ReturnType<typeof getExtensionApi>, violated: () => boolean): void {
+  const backgroundUrls = [api.runtime.getURL("background.js"), api.runtime.getURL("_generated_background_page.html")];
+  api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    const fetchReq = parseRelayFetch(msg);
+    const keyReq = fetchReq === null ? parseRelayPageKey(msg) : null;
+    if (fetchReq === null && keyReq === null) return false;
+    if (violated() || !isBackgroundSender(sender, api.runtime.id, backgroundUrls)) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    if (keyReq !== null) {
+      const names = pageVaultKeyNames(keyReq.user);
+      const present = names.some((n) => localStorage.getItem(n) !== null);
+      if (keyReq.clear) for (const n of names) localStorage.removeItem(n);
+      sendResponse({ ok: true, present } satisfies RelayReply);
+      return false;
+    }
+    void relayFetch(fetchReq!).then(sendResponse, () => sendResponse({ ok: false } satisfies RelayReply));
+    return true;
+  });
+}
 
 function initBridge(): void {
   const api = getExtensionApi();
@@ -99,6 +161,7 @@ function initBridge(): void {
   if (!isTopFrame) {
     return;
   }
+  initRelay(api, () => documentViolated);
 
   // 3. bfcache restore check (spec §11).
 

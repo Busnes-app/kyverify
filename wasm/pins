@@ -9,6 +9,11 @@ PQWASM_SUM=h1:6NdjMSHueTYmNeejaV7YwWhhU/2vWmYmRW2pUW7aOA0=
 PGPWASM_MODULE=github.com/Busnes-app/kypost-server/backend
 PGPWASM_VERSION=v0.0.0-20261205022424-3572a3661f2d
 PGPWASM_SUM=h1:2srWL9Zsvjq1KuKqXpmPlWV7GMHSkROftOE0kBRwpYg=
+# KyDrive's vault browser adapter cmd/vault-browser: the vault key, the device key and request
+# signing, from the same vault client source as KyDrive's native apps.
+KYDRIVE_MODULE=github.com/Busnes-app/kydrive-server
+KYDRIVE_VERSION=v0.6.2-0.20261205112422-c65ff815dbad
+KYDRIVE_SUM=h1:IOjt8jTF+Bgorln5E7bpibmDtFK9D4j2RNY9uqtxIVk=
 # KyMessages' wasm-bindgen wrapper web/crypto over vodozemac (Olm and Megolm).
 VODOZEMAC_REPO=https://github.com/Busnes-app/KyMessages-Native
 VODOZEMAC_COMMIT=b92dc9f997c5d8f0338e21e6a563b9cb469de258

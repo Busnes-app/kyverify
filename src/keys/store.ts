@@ -14,6 +14,8 @@ import { bytesToHex, concatBytes, randomBytes, toBufferSource, utf8ToBytes } fro
 
 export const KEY_KINDS = ["xwing", "hybridsig", "age", "openpgp", "olm"] as const;
 export type KeyKind = (typeof KEY_KINDS)[number];
+/** `kydrive` is a KyDrive account's sealed vault bundle (kydrive.ts), not a key the engine uses. */
+export type StoredKind = KeyKind | "kydrive";
 
 export interface Scope {
   readonly origin: string;
@@ -25,7 +27,7 @@ export interface StoredKey {
   readonly origin: string;
   readonly account: string;
   readonly id: string;
-  readonly kind: KeyKind;
+  readonly kind: StoredKind;
   readonly publicKey: string;
   /** True when the secret is also under the unlock key. */
   readonly locked: boolean;
@@ -213,7 +215,7 @@ export class KeyStore {
   }
 
   /** Stores a new private key for scope and returns its id. Zeroes `secret`. */
-  async put(scope: Scope, kind: KeyKind, publicKey: string, secret: Uint8Array): Promise<string> {
+  async put(scope: Scope, kind: StoredKind, publicKey: string, secret: Uint8Array): Promise<string> {
     try {
       const inner = await this.innerKey();
       const id = bytesToHex(randomBytes(16));
@@ -225,7 +227,19 @@ export class KeyStore {
     }
   }
 
-  async list(scope: Scope): Promise<{ id: string; kind: KeyKind; publicKey: string }[]> {
+  /** Throws locked when a new key could not be stored now. */
+  async writable(): Promise<void> {
+    await this.innerKey();
+  }
+
+  /** Every record of one kind for origin, across its accounts. */
+  async find(origin: string, kind: StoredKind): Promise<{ id: string; account: string; publicKey: string }[]> {
+    return (await this.db.allKeys())
+      .filter((r) => r.origin === origin && r.kind === kind)
+      .map(({ id, account, publicKey }) => ({ id, account, publicKey }));
+  }
+
+  async list(scope: Scope): Promise<{ id: string; kind: StoredKind; publicKey: string }[]> {
     return (await this.db.allKeys())
       .filter((r) => r.origin === scope.origin && r.account === scope.account)
       .map(({ id, kind, publicKey }) => ({ id, kind, publicKey }));

@@ -9,7 +9,7 @@
  */
 
 import { bytesToBase64, concatBytes, randomBytes, utf8ToBytes } from "../core/bytes.js";
-import type { KeyKind } from "./store.js";
+import type { KeyKind, StoredKind } from "./store.js";
 
 type GoResult<T> = T | { readonly error: string };
 
@@ -63,8 +63,8 @@ function ok<T>(r: GoResult<T>): T {
 export interface KeyEngine {
   argon2id(pass: Uint8Array, salt: Uint8Array, t: number, m: number, p: number): Promise<Uint8Array>;
   generate(kind: KeyKind, opts: { userId?: { name: string; email: string } }): Promise<{ publicKey: string; secret: Uint8Array }>;
-  sign(kind: KeyKind, secret: Uint8Array, label: string, message: Uint8Array): Promise<Uint8Array>;
-  open(kind: KeyKind, secret: Uint8Array, req: { info: Uint8Array; aad: Uint8Array; sealed: Uint8Array }): Promise<Uint8Array>;
+  sign(kind: StoredKind, secret: Uint8Array, label: string, message: Uint8Array): Promise<Uint8Array>;
+  open(kind: StoredKind, secret: Uint8Array, req: { info: Uint8Array; aad: Uint8Array; sealed: Uint8Array }): Promise<Uint8Array>;
 }
 
 export class WasmEngine implements KeyEngine {
@@ -149,13 +149,13 @@ export class WasmEngine implements KeyEngine {
     }
   }
 
-  async sign(kind: KeyKind, secret: Uint8Array, label: string, message: Uint8Array): Promise<Uint8Array> {
+  async sign(kind: StoredKind, secret: Uint8Array, label: string, message: Uint8Array): Promise<Uint8Array> {
     if (kind !== "hybridsig" || secret.length !== 64) throw new Error("this key cannot sign here");
     const pq = await this.go<PqWasm>("pqwasm.wasm", "pqwasm");
     return ok(pq.hybridsigSign(secret.subarray(0, 32), secret.subarray(32), label, message));
   }
 
-  async open(kind: KeyKind, secret: Uint8Array, req: { info: Uint8Array; aad: Uint8Array; sealed: Uint8Array }): Promise<Uint8Array> {
+  async open(kind: StoredKind, secret: Uint8Array, req: { info: Uint8Array; aad: Uint8Array; sealed: Uint8Array }): Promise<Uint8Array> {
     if (kind === "xwing") {
       const pq = await this.go<PqWasm>("pqwasm.wasm", "pqwasm");
       return ok(pq.xwingOpen(secret, req.info, req.aad, req.sealed));

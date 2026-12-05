@@ -145,6 +145,7 @@ export async function buildAll(options = {}) {
     { src: "src/ui/popup.ts", out: "ui/popup.js", format: "esm" },
     { src: "src/ui/mismatch.ts", out: "ui/mismatch.js", format: "esm" },
     { src: "src/ui/settings.ts", out: "ui/settings.js", format: "esm" },
+    { src: "src/ui/link.ts", out: "ui/link.js", format: "esm" },
     { src: "src/keys/worker.ts", out: "keys/worker.js", format: "esm" },
     { src: "src/offscreen/keys.ts", out: "offscreen/keys.js", format: "esm" },
   ];
@@ -184,6 +185,7 @@ export async function buildAll(options = {}) {
     "ui/popup.html",
     "ui/mismatch.html",
     "ui/settings.html",
+    "ui/link.html",
   ].map((rel) => {
     const data = readFileSync(path.join(ROOT, "src", rel));
     return {
