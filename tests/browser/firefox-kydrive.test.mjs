@@ -44,7 +44,7 @@ const certPath = path.join(workDir, "tls.crt");
 execFileSync("openssl", [
   "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
   "-keyout", keyPath, "-out", certPath, "-days", "1", "-nodes", "-subj", "/CN=drive.selfhosted.test",
-  "-addext", "subjectAltName=DNS:drive.selfhosted.test",
+  "-addext", "subjectAltName=DNS:drive.selfhosted.test,DNS:other.selfhosted.test",
 ], { stdio: "ignore" });
 const fixture = await buildFixture(ROOT, workDir);
 let kd = null;
@@ -59,6 +59,8 @@ const server = https.createServer({ key: readFileSync(keyPath), cert: readFileSy
 });
 await new Promise((r) => server.listen(0, r));
 const ORIGIN = `https://drive.selfhosted.test:${server.address().port}`;
+// Another host on the same fake server: a request wrongly sent there would show in its log.
+const OTHER = `https://other.selfhosted.test:${server.address().port}`;
 kd = fakeKyDrive(ORIGIN, fixture.envelope, await pageHtml());
 
 const extDir = path.join(workDir, "ext");
@@ -108,7 +110,7 @@ try {
             ...(FIREFOX !== undefined ? { binary: FIREFOX } : {}),
             args: ["-headless"],
             prefs: {
-              "network.dns.localDomains": "drive.selfhosted.test",
+              "network.dns.localDomains": "drive.selfhosted.test,other.selfhosted.test",
               "extensions.webextensions.uuids": JSON.stringify({ [addonId]: uuid }),
               "extensions.originControls.grantByDefault": true,
             },
@@ -226,7 +228,7 @@ try {
   );
   assert.equal((await fromBg(ORIGIN))?.status, 200, "control: the background's own request is served");
   const sent = kd.state.log.length;
-  assert.deepEqual(await fromBg("https://drive.other.example"), { ok: false });
+  assert.deepEqual(await fromBg(OTHER), { ok: false });
   assert.equal(kd.state.log.length, sent, "the refused request reached no server");
   console.log("Firefox: an extension page's relay request is refused; the background's is pinned to the page's origin.");
   console.log("Firefox KyDrive link gate PASSED.");

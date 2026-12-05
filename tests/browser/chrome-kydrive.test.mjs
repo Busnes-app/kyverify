@@ -42,7 +42,7 @@ const certPath = path.join(workDir, "tls.crt");
 execFileSync("openssl", [
   "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
   "-keyout", keyPath, "-out", certPath, "-days", "1", "-nodes", "-subj", "/CN=drive.selfhosted.test",
-  "-addext", "subjectAltName=DNS:drive.selfhosted.test",
+  "-addext", "subjectAltName=DNS:drive.selfhosted.test,DNS:other.selfhosted.test",
 ], { stdio: "ignore" });
 
 const fixture = await buildFixture(ROOT, workDir);
@@ -59,6 +59,8 @@ const server = https.createServer({ key: readFileSync(keyPath), cert: readFileSy
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const port = server.address().port;
 const ORIGIN = `https://drive.selfhosted.test:${port}`;
+// Another host on the same fake server: a request wrongly sent there would show in its log.
+const OTHER = `https://other.selfhosted.test:${port}`;
 kd = fakeKyDrive(ORIGIN, fixture.envelope, await pageHtml());
 
 const extDir = path.join(workDir, "ext");
@@ -101,7 +103,7 @@ const ctx = await chromium.launchPersistentContext(path.join(workDir, "profile")
   args: [
     `--disable-extensions-except=${extDir}`,
     `--load-extension=${extDir}`,
-    "--host-resolver-rules=MAP drive.selfhosted.test 127.0.0.1",
+    "--host-resolver-rules=MAP drive.selfhosted.test 127.0.0.1, MAP other.selfhosted.test 127.0.0.1",
     "--ignore-certificate-errors",
     "--no-sandbox",
   ],
@@ -207,7 +209,7 @@ try {
   );
   assert.equal((await fromBg(ORIGIN))?.status, 200);
   const sent = kd.state.log.length;
-  assert.deepEqual(await fromBg("https://drive.other.example"), { ok: false });
+  assert.deepEqual(await fromBg(OTHER), { ok: false });
   assert.equal(kd.state.log.length, sent, "the refused request reached no server");
   assert.deepEqual(errors, []);
   console.log("Chromium: an extension page's relay request is refused; the background's is pinned to the page's origin.");
