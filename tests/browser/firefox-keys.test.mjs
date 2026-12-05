@@ -182,7 +182,7 @@ try {
   }
   const sig = await key({ op: "sign", ...A, id: ids.hybridsig, label: "kyverify-test-v1", message: "aGVsbG8=" });
   assert.equal(sig.ok, true, JSON.stringify(sig));
-  assert.equal(Buffer.from(sig.signature, "base64").length, 3309 + 64);
+  assert.equal(Buffer.from(sig.signature, "base64").length, 16 + 3309 + 64); // tag, ML-DSA-65, Ed25519
   replies.push(sig, await key({ op: "list", ...A }));
   console.log("Firefox: hybridsig, X-Wing, age, OpenPGP v6 and Olm keys generated in the key worker; hybridsig signed.");
 
