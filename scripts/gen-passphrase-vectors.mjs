@@ -22,4 +22,4 @@ for (const c of cases) {
   const wrapped = Buffer.concat([g.update(raw), g.final(), g.getAuthTag()]);
   out.push({ passphrase: c.passphrase, salt: hex(c.salt), t: 3, m: 65536, p: 1, argon2id: hex(kek), unlockKey: hex(raw), iv: hex(iv), wrapped: hex(wrapped) });
 }
-console.log(JSON.stringify({ comment: "TEST-ONLY passphrase-wrap vectors. Argon2id from OpenSSL's ARGON2ID KDF, AES-256-GCM from node:crypto; regenerate with an independent implementation, never with KyVerify's own code.", vectors: out }, null, 2));
+console.log(JSON.stringify({ comment: "TEST-ONLY passphrase-wrap vectors. Argon2id from OpenSSL's ARGON2ID KDF, AES-256-GCM from node:crypto; regenerate with an independent implementation, never with the extension's own code.", vectors: out }, null, 2));

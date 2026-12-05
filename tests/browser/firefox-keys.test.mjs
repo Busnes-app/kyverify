@@ -13,7 +13,7 @@
  * Needs Firefox (or FIREFOX_BIN) and GECKODRIVER, as firefox-extension.test.mjs does.
  */
 
-/* global indexedDB, TextEncoder, crypto, btoa, atob, document -- these run inside the browser */
+/* global indexedDB, TextEncoder, crypto, btoa -- these run inside the browser */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";

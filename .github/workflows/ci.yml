@@ -36,7 +36,9 @@ jobs:
           cargo +"$RUST_TOOLCHAIN" install --locked wasm-bindgen-cli --version "$WASM_BINDGEN"
       - name: Build and check against wasm/SHA256SUMS
         run: bash wasm/build.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      # Uploaded even on a mismatch, so the two hosts' bytes can be compared.
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wasm-${{ matrix.runner }}
           path: wasm/out/

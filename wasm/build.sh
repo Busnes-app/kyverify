@@ -49,7 +49,9 @@ grep -qx "channel = \"$RUST_TOOLCHAIN\"" "$crate/rust-toolchain.toml" || { echo 
   sysroot=$(rustc --print sysroot)
   export RUSTFLAGS="--remap-path-prefix=$PWD=/kycrypto --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$sysroot=/rust"
   cargo build -q --release --locked --target wasm32-unknown-unknown
-  wasm-bindgen --target web --out-dir "$out" --out-name kycrypto \
+  # Cargo hashes `rustc -vV`, which names the host, into symbol names: drop the name section
+  # (and the producers section) so x64 and arm64 hosts give the same bytes.
+  wasm-bindgen --target web --out-dir "$out" --out-name kycrypto --remove-name-section --remove-producers-section \
     target/wasm32-unknown-unknown/release/kymessages_crypto.wasm
 )
 rm -f "$out"/*.d.ts "$out/.gitignore"
