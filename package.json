@@ -11,10 +11,11 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "lint": "eslint src tests scripts",
+    "build:wasm": "bash wasm/build.sh",
     "build": "node scripts/build.mjs",
     "test": "node scripts/run-tests.mjs",
-    "test:browser": "node tests/browser/chrome-extension.test.mjs",
-    "test:browser:firefox": "node tests/browser/firefox-extension.test.mjs",
+    "test:browser": "node tests/browser/chrome-extension.test.mjs && node tests/browser/chrome-keys.test.mjs",
+    "test:browser:firefox": "node tests/browser/firefox-extension.test.mjs && node tests/browser/firefox-keys.test.mjs",
     "verify:reproducible": "node scripts/verify-reproducible.mjs",
     "verify:store-compare": "node scripts/compare-store-package.mjs",
     "check:brand": "node vendor/ky-ui/check-vendor.mjs && node vendor/ky-ui/check-brand.mjs src manifests scripts",

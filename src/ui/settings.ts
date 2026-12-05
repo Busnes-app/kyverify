@@ -287,8 +287,96 @@ function wireOriginForm(api: WebExtensionApi): void {
   });
 }
 
+interface KeysStatus {
+  readonly ok: boolean;
+  readonly passphraseSet?: boolean;
+  readonly unlocked?: boolean;
+  readonly required?: boolean;
+  readonly error?: string;
+}
+
+const KEYS_ERRORS: Readonly<Record<string, string>> = {
+  "bad-passphrase": "That passphrase is wrong.",
+  invalid: "Use a passphrase of 12 to 1024 characters.",
+  "passphrase-required": "Your organisation requires an unlock passphrase.",
+};
+
+/** The unlock passphrase card (design §6). Passphrases go to the key worker and nowhere else. */
+export async function renderKeys(api: WebExtensionApi = getExtensionApi()): Promise<void> {
+  const s = (await api.runtime.sendMessage({ type: "kyverify:ui:keys-status" })) as KeysStatus | null;
+  const status = document.getElementById("keys-status");
+  if (!status) return;
+  if (s?.ok !== true) {
+    status.textContent = "The key store is unavailable.";
+    return;
+  }
+  const set = s.passphraseSet === true;
+  status.textContent = set
+    ? s.unlocked === true
+      ? "A passphrase is set. Keys are unlocked for this session."
+      : "A passphrase is set. Keys are locked."
+    : s.required === true
+      ? "Your organisation requires an unlock passphrase. Set one before linking this browser."
+      : "No passphrase is set.";
+  document.getElementById("unlock-form")?.classList.toggle("hidden", !set);
+  document.getElementById("pass-current")?.classList.toggle("hidden", !set);
+  document.getElementById("pass-remove")?.classList.toggle("hidden", !set || s.required === true);
+  const submit = document.getElementById("pass-submit");
+  if (submit) submit.textContent = set ? "Change passphrase" : "Set passphrase";
+}
+
+function wireKeys(api: WebExtensionApi): void {
+  const field = (id: string): HTMLInputElement | null => document.getElementById(id) as HTMLInputElement | null;
+  const say = (text: string): void => {
+    const el = document.getElementById("keys-form-status");
+    if (el) {
+      el.textContent = text;
+      el.classList.remove("hidden");
+    }
+  };
+  const send = async (message: Record<string, unknown>, done: string): Promise<void> => {
+    say("Working...");
+    const r = (await api.runtime.sendMessage(message)) as KeysStatus | null;
+    for (const id of ["unlock-input", "pass-current", "pass-new", "pass-confirm"]) {
+      const f = field(id);
+      if (f) f.value = "";
+    }
+    say(r?.ok === true ? done : (KEYS_ERRORS[r?.error ?? ""] ?? "That didn't work."));
+    await renderKeys(api);
+  };
+  document.getElementById("unlock-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    void send({ type: "kyverify:ui:keys-unlock", passphrase: field("unlock-input")?.value ?? "" }, "Unlocked.");
+  });
+  document.getElementById("lock-button")?.addEventListener("click", () => {
+    void send({ type: "kyverify:ui:keys-lock" }, "Locked.");
+  });
+  document.getElementById("passphrase-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const next = field("pass-new")?.value ?? "";
+    if (next !== field("pass-confirm")?.value) {
+      say("The two new passphrases differ.");
+      return;
+    }
+    const current = field("pass-current");
+    void send(
+      {
+        type: "kyverify:ui:keys-set-passphrase",
+        passphrase: next,
+        ...(current && !current.classList.contains("hidden") ? { current: current.value } : {}),
+      },
+      "Passphrase saved.",
+    );
+  });
+  document.getElementById("pass-remove")?.addEventListener("click", () => {
+    void send({ type: "kyverify:ui:keys-remove-passphrase", current: field("pass-current")?.value ?? "" }, "Passphrase removed.");
+  });
+}
+
 export function initSettingsPage(api: WebExtensionApi = getExtensionApi()): void {
   wireOriginForm(api);
+  wireKeys(api);
+  void renderKeys(api);
   document.getElementById("refresh-manifests")?.addEventListener("click", () => {
     void (async () => {
       const status = document.getElementById("refresh-status");

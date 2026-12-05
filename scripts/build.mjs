@@ -87,6 +87,28 @@ function collectFilesRecursive(dir, baseDir = dir) {
   return results;
 }
 
+/**
+ * The wasm crypto from wasm/build.sh, refused unless every file matches wasm/SHA256SUMS
+ * (design §6: each library pinned by hash and built reproducibly).
+ */
+export function readPinnedWasm(dir = path.join(ROOT, "wasm")) {
+  const files = new Map();
+  for (const line of readFileSync(path.join(dir, "SHA256SUMS"), "utf8").trim().split("\n")) {
+    const m = /^([0-9a-f]{64}) {2}([A-Za-z0-9_.-]+)$/.exec(line);
+    if (!m) throw new Error(`wasm/SHA256SUMS: bad line ${JSON.stringify(line)}`);
+    let data;
+    try {
+      data = readFileSync(path.join(dir, "out", m[2]));
+    } catch {
+      throw new Error(`wasm/out/${m[2]} missing: run wasm/build.sh first`);
+    }
+    if (sha256Hex(data) !== m[1]) throw new Error(`wasm/out/${m[2]} does not match wasm/SHA256SUMS`);
+    files.set(m[2], data);
+  }
+  if (readdirSync(path.join(dir, "out")).length !== files.size) throw new Error("wasm/out has files SHA256SUMS does not list");
+  return files;
+}
+
 function mergeManifest(base, target) {
   return {
     ...base,
@@ -110,9 +132,10 @@ export async function buildAll(options = {}) {
   baseManifest.version = version;
 
   const targets = [
-    { name: "chrome", ext: "zip", hasManagedSchema: true },
-    { name: "edge", ext: "zip", hasManagedSchema: true },
-    { name: "firefox", ext: "xpi", hasManagedSchema: false },
+    // Chrome and Edge run the key worker in an offscreen document; Firefox in its background page.
+    { name: "chrome", ext: "zip", hasManagedSchema: true, offscreen: true },
+    { name: "edge", ext: "zip", hasManagedSchema: true, offscreen: true },
+    { name: "firefox", ext: "xpi", hasManagedSchema: false, offscreen: false },
   ];
 
   // Bundle each entrypoint once deterministically.
@@ -122,6 +145,8 @@ export async function buildAll(options = {}) {
     { src: "src/ui/popup.ts", out: "ui/popup.js", format: "esm" },
     { src: "src/ui/mismatch.ts", out: "ui/mismatch.js", format: "esm" },
     { src: "src/ui/settings.ts", out: "ui/settings.js", format: "esm" },
+    { src: "src/keys/worker.ts", out: "keys/worker.js", format: "esm" },
+    { src: "src/offscreen/keys.ts", out: "offscreen/keys.js", format: "esm" },
   ];
 
   const bundledOutputs = new Map();
@@ -167,6 +192,11 @@ export async function buildAll(options = {}) {
     };
   });
 
+  const offscreenHtml = Buffer.from(
+    fillBrand(readFileSync(path.join(ROOT, "src", "offscreen", "keys.html"), "utf8"), BRAND, escapeHtml),
+  );
+  const wasmFiles = readPinnedWasm();
+
   const managedSchema = fillBrand(
     readFileSync(path.join(ROOT, "manifests", "managed_schema.json"), "utf8"),
     BRAND,
@@ -179,6 +209,12 @@ export async function buildAll(options = {}) {
     mkdirSync(path.join(targetDir, "content"), { recursive: true });
     mkdirSync(path.join(targetDir, "ui"), { recursive: true });
     mkdirSync(path.join(targetDir, "icons"), { recursive: true });
+    mkdirSync(path.join(targetDir, "keys"), { recursive: true });
+    mkdirSync(path.join(targetDir, "wasm"), { recursive: true });
+    if (target.offscreen) {
+      mkdirSync(path.join(targetDir, "offscreen"), { recursive: true });
+      writeFileSync(path.join(targetDir, "offscreen", "keys.html"), offscreenHtml);
+    }
 
     const overrideManifest = JSON.parse(
       readFileSync(path.join(ROOT, "manifests", `${target.name}.json`), "utf8"),
@@ -195,7 +231,11 @@ export async function buildAll(options = {}) {
     }
 
     for (const [rel, buf] of bundledOutputs.entries()) {
+      if (rel.startsWith("offscreen/") && !target.offscreen) continue;
       writeFileSync(path.join(targetDir, rel), buf);
+    }
+    for (const [name, buf] of wasmFiles) {
+      writeFileSync(path.join(targetDir, "wasm", name), buf);
     }
     for (const [rel, buf] of icons.entries()) {
       writeFileSync(path.join(targetDir, rel), buf);

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Cargo hashes `rustc -vV`, which names the host, into every crate's metadata, and so into
+# symbol names, constant names and code layout. This RUSTC reports the host pinned in
+# wasm/pins to that one query, so x64 and arm64 hosts build the same wasm. Every other call
+# goes to the real rustc unchanged: host tools still build and run for the real host.
+if [ "$*" = "-vV" ]; then
+  "$KYV_REAL_RUSTC" -vV | sed "s/^host: .*/host: $KYV_PIN_HOST/"
+else
+  exec "$KYV_REAL_RUSTC" "$@"
+fi

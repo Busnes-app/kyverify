@@ -12,7 +12,8 @@
     "webNavigation",
     "browsingData",
     "notifications",
-    "scripting"
+    "scripting",
+    "offscreen"
   ],
   "storage": {
     "managed_schema": "managed_schema.json"

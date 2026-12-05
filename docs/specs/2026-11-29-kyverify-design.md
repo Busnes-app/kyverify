@@ -690,6 +690,9 @@ here).
 - **In use,** keys are unwrapped only in KyVerify's offscreen document (Chrome) or background
   page (Firefox). They are dropped after each operation, and never sent to a content script or
   a page.
+  Built (part (a), Dec 2026): the offscreen document or background page starts one dedicated
+  key worker (`src/keys/worker.ts`), and keys are unwrapped there. KyPost's library is
+  gopenpgp v3, which reads and writes OpenPGP v6 keys.
 - **The steward key is never stored** (steward spec §2). It sits in the memory of KyVerify's
   steward page for one operation, then it is dropped.
 
