@@ -38,14 +38,27 @@ test("built Chrome, Edge, and Firefox manifests satisfy all spec security constr
     assert.equal("web_accessible_resources" in manifest, false);
     assert.equal("externally_connectable" in manifest, false);
 
-    // Strict extension CSP: no unsafe-inline, no unsafe-eval, no remote scripts.
-    const csp = (manifest["content_security_policy"] as { extension_pages?: string } | undefined)
-      ?.extension_pages;
+    // Strict extension CSP: no unsafe-inline, no unsafe-eval, no remote scripts. The one
+    // exception, 'wasm-unsafe-eval' for KyVerify's packaged wasm, is in extension_pages only.
+    const cspKeys = manifest["content_security_policy"] as Record<string, string> | undefined;
+    assert.deepEqual(Object.keys(cspKeys ?? {}), ["extension_pages"]);
+    const csp = cspKeys?.["extension_pages"];
     assert.ok(csp, `${target}: extension_pages CSP required`);
     assert.equal(csp.includes("unsafe-inline"), false);
-    assert.equal(csp.includes("unsafe-eval"), false);
-    assert.equal(csp.includes("wasm-unsafe-eval"), false);
-    assert.ok(csp.includes("script-src 'self'"));
+    assert.equal(csp.replace("'wasm-unsafe-eval'", "").includes("unsafe-eval"), false);
+    assert.ok(csp.includes("script-src 'self' 'wasm-unsafe-eval';"));
+    assert.ok(csp.includes("connect-src 'self' https:;"));
+
+    // The key worker and its pinned wasm ship in every build; only Chrome and Edge get the
+    // offscreen document (and the owner-approved `offscreen` permission) that starts it.
+    const perms = (manifest["permissions"] as string[] | undefined) ?? [];
+    const offscreen = target !== "firefox";
+    assert.equal(perms.includes("offscreen"), offscreen);
+    assert.equal(existsSync(path.join(distDir, target, "offscreen", "keys.html")), offscreen);
+    assert.equal(existsSync(path.join(distDir, target, "offscreen", "keys.js")), offscreen);
+    for (const f of ["keys/worker.js", "wasm/pqwasm.wasm", "wasm/kyvcrypto.wasm", "wasm/kypost-pgp.wasm", "wasm/kycrypto_bg.wasm"]) {
+      assert.equal(existsSync(path.join(distDir, target, f)), true, `${target}/${f}`);
+    }
 
     // No <all_urls> or wildcard host in required host_permissions.
     const hosts = (manifest["host_permissions"] as string[] | undefined) ?? [];
@@ -74,7 +87,6 @@ test("built Chrome, Edge, and Firefox manifests satisfy all spec security constr
       const bss = manifest["browser_specific_settings"] as Record<string, unknown> | undefined;
       assert.ok(bss?.["gecko"]);
       assert.equal("gecko_android" in (bss ?? {}), false);
-      const perms = (manifest["permissions"] as string[] | undefined) ?? [];
       assert.ok(perms.includes("webRequestBlocking"));
       assert.ok(perms.includes("webRequestFilterResponse"));
     } else {
@@ -84,7 +96,8 @@ test("built Chrome, Edge, and Firefox manifests satisfy all spec security constr
     }
 
     // Check bundled background & bridge scripts contain no eval() or new Function().
-    for (const scriptRel of ["background.js", "content/bridge.js", "ui/popup.js", "ui/mismatch.js", "ui/settings.js"]) {
+    const ownScripts = ["background.js", "content/bridge.js", "ui/popup.js", "ui/mismatch.js", "ui/settings.js", "keys/worker.js", "wasm/wasm_exec.js", "wasm/kycrypto.js"];
+    for (const scriptRel of offscreen ? [...ownScripts, "offscreen/keys.js"] : ownScripts) {
       const code = readFileSync(path.join(distDir, target, scriptRel), "utf8");
       assert.equal(/\beval\s*\(/.test(code), false, `${target}/${scriptRel} must not call eval`);
       assert.equal(/\bnew\s+Function\s*\(/.test(code), false, `${target}/${scriptRel} must not call new Function`);
@@ -94,6 +107,9 @@ test("built Chrome, Edge, and Firefox manifests satisfy all spec security constr
     const bridgeCode = readFileSync(path.join(distDir, target, "content/bridge.js"), "utf8");
     assert.equal(bridgeCode.includes("permissions.request"), false);
     assert.equal(bridgeCode.includes("enrol-origin"), false);
+    // ...and never talks to the key worker or loads wasm.
+    assert.equal(bridgeCode.includes("kyverify:keycore"), false);
+    assert.equal(bridgeCode.includes("WebAssembly"), false);
 
     // UI pages must NEVER request <all_urls> or wildcard host patterns.
     for (const uiScript of ["ui/popup.js", "ui/settings.js"]) {

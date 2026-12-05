@@ -111,6 +111,11 @@ export interface WebExtensionApi {
     getManifest(): { readonly version: string; readonly name: string };
     getURL(path: string): string;
     sendMessage(message: unknown): Promise<unknown>;
+    /** Chrome and Edge 116+: finds the key offscreen document. */
+    getContexts?(filter: {
+      readonly contextTypes: readonly string[];
+      readonly documentUrls?: readonly string[];
+    }): Promise<readonly unknown[]>;
     connect(connectInfo?: { readonly name?: string }): ExtensionPort;
     readonly onInstalled: {
       addListener(cb: (details: { readonly reason: string }) => void): void;
@@ -130,6 +135,15 @@ export interface WebExtensionApi {
     readonly onConnect: {
       addListener(cb: (port: ExtensionPort) => void): void;
     };
+  };
+  /** Chrome and Edge only: the document that owns the key worker (docs/permissions.md). */
+  readonly offscreen?: {
+    createDocument(params: {
+      readonly url: string;
+      readonly reasons: readonly string[];
+      readonly justification: string;
+    }): Promise<void>;
+    closeDocument(): Promise<void>;
   };
   readonly storage: {
     readonly local: StorageArea;

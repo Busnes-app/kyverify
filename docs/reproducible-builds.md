@@ -4,14 +4,33 @@ Anyone can rebuild **Krotri Verify** (`kyverify`) from a tagged commit and prove
 
 ## Build command
 
-Requires the pinned Node version in `package.json` (`24.22.3`).
+Requires the pinned Node version in `package.json` (`24.22.3`), and for the wasm: Go (it fetches
+the toolchain `wasm/pins` names), git, rustup, and `wasm-bindgen-cli` at the version `wasm/pins`
+names (`cargo install --locked wasm-bindgen-cli --version 0.2.130`).
 
 ```bash
+bash wasm/build.sh
 npm ci --ignore-scripts
 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) npm run build
 ```
 
 This builds unpacked directories (`dist/chrome`, `dist/edge`, `dist/firefox`), deterministic archives (`dist/kyverify-chrome-<version>.zip`, `dist/kyverify-edge-<version>.zip`, `dist/kyverify-firefox-<version>.xpi`), and `dist/SHA256SUMS`.
+
+### The wasm crypto
+
+`wasm/build.sh` builds each library from the source `wasm/pins` names, then checks every output
+against the committed `wasm/SHA256SUMS`:
+
+- ky-primitives `cmd/pqwasm` (X-Wing, hybridsig), by module version and its `h1:` hash;
+- KyPost's `backend/cmd/pgpwasm` (gopenpgp v3, OpenPGP v6), by pseudo-version and `h1:` hash;
+- KyVerify's own `wasm/kyvcrypto` (the age `mlkem768x25519` recipient, Argon2id), from `go.sum`;
+- KyMessages' `web/crypto` (vodozemac), by commit, with its `Cargo.lock`. Its generated glue must
+  equal the `kycrypto.js` KyMessages tracks.
+
+Go wasm is built with `-trimpath -buildvcs=false -ldflags='-s -w -buildid='`. Rust paths are
+remapped as KyMessages does. CI builds on x64 and arm64, and both must match. `npm run build`
+refuses any `wasm/out` file that differs from `wasm/SHA256SUMS`. To move a pin, edit `wasm/pins`,
+run `bash wasm/build.sh --update`, and review the new sums.
 
 ## Prove two clean builds are byte-identical
 

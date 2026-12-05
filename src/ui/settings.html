@@ -70,6 +70,29 @@
     </section>
 
     <section class="card">
+      <h2>Unlock passphrase</h2>
+      <p class="muted">
+        Optional. With one set, the keys {{kyverify}} keeps are also encrypted under it, and
+        you enter it once per browser session. It protects those keys in a copied browser profile.
+        If you forget it, the keys can't be recovered: link this browser to your apps again.
+      </p>
+      <p id="keys-status" class="spacer"></p>
+      <form id="unlock-form" class="row spacer hidden">
+        <input id="unlock-input" type="password" autocomplete="current-password" aria-label="Unlock passphrase" required />
+        <button type="submit" class="primary">Unlock</button>
+        <button id="lock-button" type="button">Lock now</button>
+      </form>
+      <form id="passphrase-form" class="row spacer">
+        <input id="pass-current" type="password" autocomplete="current-password" placeholder="Current passphrase" aria-label="Current passphrase" class="hidden" />
+        <input id="pass-new" type="password" autocomplete="new-password" placeholder="New passphrase, 12 or more characters" aria-label="New passphrase" minlength="12" required />
+        <input id="pass-confirm" type="password" autocomplete="new-password" placeholder="Repeat it" aria-label="Repeat the new passphrase" required />
+        <button id="pass-submit" type="submit" class="primary">Set passphrase</button>
+        <button id="pass-remove" type="button" class="hidden">Remove passphrase</button>
+      </form>
+      <p id="keys-form-status" class="muted spacer hidden"></p>
+    </section>
+
+    <section class="card">
       <h2>Enterprise managed policy</h2>
       <dl id="managed-meta" class="kv"></dl>
     </section>

@@ -38,6 +38,7 @@ import {
   isPathListedInManifests,
   lookupExpectedHash,
 } from "../core/firefox-verifier.js";
+import { KeyCoreClient } from "./keycore.js";
 import { EMPTY_MANAGED_CONFIG, type ManagedConfig } from "../core/managed-config.js";
 import {
   floorKey,
@@ -147,6 +148,8 @@ export class KyVerifyController {
   private readonly verbLimiter = new VerbRateLimiter(VERB_RATE_LIMIT_MAX, VERB_RATE_LIMIT_WINDOW_MS);
   private readonly browserInfo: { readonly name: SupportedBrowserKind; readonly majorVersion: string };
   private readonly isFirefox: boolean;
+  /** The key worker (design §6); part (b)'s device link and page verbs call it. */
+  readonly keyCore: KeyCoreClient;
   private readonly trustAnchors: TrustAnchors;
   private readonly reportPins: ReportEndpointPins;
   private readonly fetchFn: FetchLike;
@@ -243,6 +246,7 @@ export class KyVerifyController {
     this.reportPins = options.reportPins ?? DEFAULT_REPORT_ENDPOINT_PINS;
     this.browserInfo = options.browserInfo ?? detectBrowserInfo();
     this.isFirefox = this.browserInfo.name === "firefox";
+    this.keyCore = new KeyCoreClient(api, this.isFirefox, () => this.managedConfig.require_unlock_passphrase);
     this.fetchFn = options.fetchFn ?? globalThis.fetch.bind(globalThis);
     this.feedBaseUrl = options.feedBaseUrl ?? RELEASE_FEED_BASE_URL;
     this.nowMs = options.nowMs ?? (() => Date.now());
@@ -3362,6 +3366,22 @@ export class KyVerifyController {
         }
         return { ok: true, status: nextStatus, record: updated };
       }
+
+      // The unlock passphrase (design §6). The passphrase goes straight to the key worker.
+      case "kyverify:ui:keys-status":
+        return this.keyCore.call({ op: "status" });
+      case "kyverify:ui:keys-unlock":
+        return this.keyCore.call({ op: "unlock", passphrase: msg["passphrase"] });
+      case "kyverify:ui:keys-lock":
+        return this.keyCore.call({ op: "lock" });
+      case "kyverify:ui:keys-set-passphrase":
+        return this.keyCore.call({
+          op: "set-passphrase",
+          passphrase: msg["passphrase"],
+          ...(msg["current"] !== undefined ? { current: msg["current"] } : {}),
+        });
+      case "kyverify:ui:keys-remove-passphrase":
+        return this.keyCore.call({ op: "remove-passphrase", current: msg["current"] });
 
       default:
         return { ok: false, error: "unknown-ui-message" };

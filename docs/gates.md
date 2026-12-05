@@ -18,6 +18,8 @@ Firefox** (the runner's Firefox through geckodriver, `npm run test:browser:firef
 | **Boundary:** messages from a subframe, another origin, a navigated document or a forged `event.source`, and over-size or malformed messages, are refused | `boundary.test.ts`, `controller.test.ts` (a subframe may report a violation but never handshake); both browser tests run the real handshake and port | Pass | Pass |
 | **Reports** | `report.test.ts`, `controller.test.ts`, `settings.test.ts` | Unit | Unit |
 | **Reproducibility:** two clean builds on different hosts give identical packages; a store package matches its tag | CI `reproducible-build` (x64 and arm64 runners) and `reproducible-compare`; `npm run verify:reproducible`; `compareStoreZipBuffers` in `build-manifests.test.ts` | Pass | Pass |
+| **Key store (design §6):** keys never leave the key worker; per-(origin, account) separation; the unlock passphrase | `chrome-keys.test.mjs`, `firefox-keys.test.mjs`: all five kinds (hybridsig, X-Wing, age, OpenPGP v6, Olm) generate in the worker; no reply carries any part of a private key (each is recovered from IndexedDB and searched for); a content script's and an extension page's key requests create nothing; another origin or account gets `not-found`; with a passphrase set, the device key alone opens no key, lock (on Chrome, closing the offscreen document) refuses use, a wrong passphrase is refused. Unit: `keystore.test.ts` (AAD binding, zeroing, policy), `keys-wasm.test.ts` (Argon2id and wrap vectors from OpenSSL) | Pass | Pass |
+| **Reproducible wasm** | CI `wasm` on x64 and arm64: each build from `wasm/pins` must equal `wasm/SHA256SUMS`; `npm run build` refuses any other bytes | Pass | Pass |
 | **Steward, signed policy** | Phase 3, not built | — | — |
 
 ## What the gates found (fixed in the same change)
@@ -45,6 +47,8 @@ Firefox** (the runner's Firefox through geckodriver, `npm run test:browser:firef
 ## Unproven
 
 - Edge, on any gate.
+- Firefox keeps the unlock only while its background page is alive. When Firefox suspends
+  an idle background page, the worker goes with it, and the next key use asks again.
 - The full 16-kind matrix on Firefox (its body hashing covers the files; the in-page
   vectors weren't run there).
 - A true bfcache restore in Chromium: every run reloaded the page instead.

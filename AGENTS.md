@@ -8,7 +8,9 @@
 
 - Manifest verification, RFC 8785 JCS canonicalization, `hybridsig` (ML-DSA-65 + Ed25519), Sigsum v2 offline proofs, CSP base-policy enforcement, HPKE report sealing, and boundary/verdict logic: `src/core/`, `src/config/`, `src/protocol/`.
 - MV3 background verifier (Chrome/Edge DNR, Firefox `filterResponseData` + blocking `onHeadersReceived`, SW/cache clearing, notifications, reporting) and isolated-world content bridge: `src/background/`, `src/content/`. The bridge runs in every frame of an enrolled origin; subframes only report violations, and only the top frame handshakes.
-- Extension UI pages (pop-up, mismatch report page, settings): `src/ui/`.
+- Extension UI pages (pop-up, mismatch report page, settings with the unlock passphrase): `src/ui/`.
+- Key store and crypto core (design §6): `src/keys/` (the key worker, its IndexedDB store, the wasm engine and its request API), `src/offscreen/` (the Chrome/Edge offscreen document that starts the worker), `src/background/keycore.ts` (the background's client; Firefox starts the worker itself).
+- Pinned wasm crypto sources and their build: `wasm/` (`pins`, `build.sh`, `SHA256SUMS`, and KyVerify's own Go glue `wasm/kyvcrypto`).
 - Browser manifests and managed policy schema: `manifests/`.
 - Reproducible build, deterministic zip/icon generators, store package comparison, ky-ui brand sync, and test runner: `scripts/`.
 - Vendored ky-ui brand files (never edit by hand): `vendor/ky-ui/`.
@@ -21,7 +23,10 @@
 - Display names (**Krotri Verify**, the suite and the app names) come from ky-ui's generated `vendor/ky-ui/brand-build.json`: `src/config/brand.ts` in code, `{{suite}}`, `{{<product>}}` and `{{<product>.short}}` tokens in `manifests/` and `src/ui/*.html` (filled by `scripts/build.mjs`). Never hand-code a name. To rename, change ky-ui, run `npm run sync:ky-ui -- /path/to/ky-ui`, and rebuild. Repo, package, code, storage and managed-policy identifiers stay `kyverify`/`zentri_*`.
 - The release manifest rules in `release/manifest.go` mirror `src/core/manifest.ts`; change both together. `release/testdata/interop` is a TEST-ONLY Go-signed envelope that `tests/unit/release-tools-interop.test.ts` verifies with the extension's verifier; regenerate it with `go test ./... -run TestInteropGolden -update` in `release/`.
 - Never commit or generate production release-signing keys, Sigsum log keys, or `reports.krotri.app` private keys. Production public pins in `src/config/pins.ts` are populated by the owner at release time; automated tests use explicitly marked test-only keys in `tests/fixtures/test-keys.ts`.
-- Extension manifests must declare no `web_accessible_resources`, no `externally_connectable`, no `gecko_android`, and a strict `extension_pages` CSP with no `unsafe-inline`, `unsafe-eval`, or remote code.
+- Private keys are decrypted only in the key worker (`src/keys/worker.ts`). No reply from it carries a private key, a seed or a session key; only the background may send it requests (the offscreen document checks the sender). Every stored key's AAD binds its (origin, account), id, kind and public key.
+- `wasm/out` is built, never committed. Every file in it must match `wasm/SHA256SUMS`; `npm run build` refuses anything else. To move a pin, edit `wasm/pins`, run `bash wasm/build.sh --update`, and commit the new sums.
+- `tests/fixtures/passphrase-vectors.json` comes from OpenSSL and node:crypto (`scripts/gen-passphrase-vectors.mjs`), never from KyVerify's own code.
+- Extension manifests must declare no `web_accessible_resources`, no `externally_connectable`, no `gecko_android`, and a strict `extension_pages` CSP with no `unsafe-inline`, `unsafe-eval`, or remote code. Its one exception is `'wasm-unsafe-eval'`, for KyVerify's own packaged wasm, in `extension_pages` only.
 - Any new browser permission or host permission requires owner approval and must be documented in `docs/permissions.md`.
 - Managed configuration keys must match `docs/specs/2026-11-29-kyverify-design.md` §5 and `manifests/managed_schema.json`; `zentri_reports` may only disable Krotri reporting (`"off"`) and never force it on.
 
@@ -33,6 +38,7 @@
 
 ## Verification
 
+- `bash wasm/build.sh` — builds the pinned wasm into `wasm/out` and checks it against `wasm/SHA256SUMS` (needs Go, git, rustup and `wasm-bindgen-cli` 0.2.130). Run it before `npm run build`.
 - `npm run lint` — ESLint across `src/`, `tests/`, and `scripts/`.
 - `npm run typecheck` — strict `tsc --noEmit`.
 - `npm run check:brand` — vendored ky-ui hashes, and no old product names in user-facing files.
@@ -41,8 +47,8 @@
 - `npm run verify:reproducible` — proves two independent clean builds are byte-identical.
 - `cd release && gofmt -l . && go vet ./... && go test -race -count=1 ./...` — signer, Sigsum submit, feed and log monitor against an in-memory Sigsum log (Go 1.27).
 - `cd reports && gofmt -l . && go vet ./... && go test -race -count=1 ./...` — report endpoint (Go 1.27). `testdata/sealed-report.json` is sealed by the extension's own code: regenerate it with `node scripts/gen-report-vector.mjs "$PWD"` after a change to the payload or the seal.
-- `npm run test:browser` — headless Chromium MV3 extension test: DNR enforcement, the 16-kind substituted-page matrix, changed files, service worker, cache and back-forward (`tests/browser/chrome-extension.test.mjs`).
-- `npm run test:browser:firefox` — headless desktop Firefox over geckodriver: `filterResponseData` on every response type, handshake and port (`tests/browser/firefox-extension.test.mjs`; set `FIREFOX_BIN` and `GECKODRIVER` if not on `PATH`).
+- `npm run test:browser` — headless Chromium MV3 extension test: DNR enforcement, the 16-kind substituted-page matrix, changed files, service worker, cache and back-forward (`tests/browser/chrome-extension.test.mjs`); then the key-store gate (`tests/browser/chrome-keys.test.mjs`).
+- `npm run test:browser:firefox` — headless desktop Firefox over geckodriver: `filterResponseData` on every response type, handshake and port (`tests/browser/firefox-extension.test.mjs`), then the key-store gate (`tests/browser/firefox-keys.test.mjs`; set `FIREFOX_BIN` and `GECKODRIVER` if not on `PATH`).
 - Which test proves which §11 gate, per browser, and what is unproven: `docs/gates.md`. Keep it current when a gate test changes.
 
 ## Child DOX Index

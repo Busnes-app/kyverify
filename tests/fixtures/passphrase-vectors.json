@@ -1,0 +1,27 @@
+{
+  "comment": "TEST-ONLY passphrase-wrap vectors. Argon2id from OpenSSL's ARGON2ID KDF, AES-256-GCM from node:crypto; regenerate with an independent implementation, never with KyVerify's own code.",
+  "vectors": [
+    {
+      "passphrase": "correct horse battery staple",
+      "salt": "000102030405060708090a0b0c0d0e0f",
+      "t": 3,
+      "m": 65536,
+      "p": 1,
+      "argon2id": "0d1a3c6523c8f06e4e0af9c515aa5b5448cfebd6838f2d52c3d8b6ef8ddc3c2e",
+      "unlockKey": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "iv": "404142434445464748494a4b",
+      "wrapped": "03d1dfbe2eb87f215ab72ca488d4431a83f21e022207fdbe03d096b072061a20794f2273ddf83fea7e425a0bca64c1ca"
+    },
+    {
+      "passphrase": "Grüße, Krotri! ☃ unlock",
+      "salt": "808182838485868788898a8b8c8d8e8f",
+      "t": 3,
+      "m": 65536,
+      "p": 1,
+      "argon2id": "e4dc3986d245994e623288af4c35f23fa719e00ab101888ac14b1bf8f6126966",
+      "unlockKey": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "iv": "404142434445464748494a4b",
+      "wrapped": "4427e49c37b794e89ac445aa6edf944ddfc3ec8c44c6a410224bde6140e62d32d49cc87f8b8e657b0473c9abc30b4ceb"
+    }
+  ]
+}

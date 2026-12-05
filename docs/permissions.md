@@ -4,7 +4,9 @@ Every permission and host pattern in `manifests/base.json`, `manifests/chrome.js
 
 ## Extension CSP and surface restrictions
 
-- `content_security_policy.extension_pages`: `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src https:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none';` — no remote code, no `eval`, no inline scripts or styles.
+- `content_security_policy.extension_pages`: `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self' https:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none';` — no remote code, no `eval`, no inline scripts or styles.
+  - `'wasm-unsafe-eval'` lets extension pages and workers compile wasm (design §6). Only KyVerify's own packaged wasm can load: `script-src` and `connect-src` allow no other source of code, and every `.wasm` in the package is checked against `wasm/SHA256SUMS` at build time. It is in `extension_pages` only. Content scripts never get it, and no page ever runs KyVerify's wasm.
+  - `connect-src 'self'` lets the key worker fetch those `.wasm` files from the package.
 - `web_accessible_resources`: omitted (zero web-accessible resources so websites cannot fingerprint installation or embed extension UI pages).
 - `externally_connectable`: omitted (websites cannot message the extension or trigger enrolment or permission prompts).
 - Desktop Firefox only: `browser_specific_settings.gecko_android` is intentionally omitted (owner Q7). Minimum Firefox version is `128.0`, which natively supports MV3 `optional_host_permissions`.
@@ -22,6 +24,7 @@ Every permission and host pattern in `manifests/base.json`, `manifests/chrome.js
 | `webNavigation` | Chrome, Edge, Firefox | Resets per-document verdicts on main-frame navigation commits so verdicts never carry over across navigations, and detects navigations to enrolled origins that lack host permission. |
 | `browsingData` | Chrome, Edge, Firefox | Clears service workers and HTTP cache for an enrolled origin when host permission is granted/enrolled and whenever its accepted release set changes (spec §3). |
 | `notifications` | Chrome, Edge, Firefox | Displays browser-owned mismatch notifications that a hostile server page cannot draw over or suppress. |
+| `offscreen` | Chrome, Edge | Owner-approved (D1, 5 Dec 2026). Opens one offscreen document, `offscreen/keys.html`, with reason `WORKERS`. It starts the key worker: the only place private keys are decrypted (design §6, "Key storage"). It takes requests from the background service worker only, and `lock` closes it. Firefox needs no permission, because its background page starts the same worker. |
 | `scripting` | Chrome, Edge, Firefox | Dynamically registers the `document_start` top-frame (`allFrames: false`) content script strictly on enrolled origins that hold granted host permission, and unregisters it whenever an origin is removed or its permission is revoked. |
 
 ## Host permissions
