@@ -13,6 +13,7 @@
  *    wrong passphrase refused, unlock; with it set, the device key alone opens no key.
  */
 
+/* global indexedDB, TextEncoder, crypto, btoa, atob, document -- these run inside the browser */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

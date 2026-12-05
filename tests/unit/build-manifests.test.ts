@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fillBrand } from "../../scripts/build.mjs";
+import { fillBrand, readPinnedWasm } from "../../scripts/build.mjs";
 import { compareStoreZipBuffers } from "../../scripts/compare-store-package.mjs";
 import { createDeterministicZip, readZipEntries } from "../../scripts/zip.mjs";
 import { BUILTIN_HOSTED_ORIGINS } from "../../src/config/origins.js";
@@ -183,4 +185,24 @@ test("fillBrand takes every name from the brand config, so a rename is a ky-ui e
   assert.throws(() => fillBrand("{{kypost}}", brand), /Unknown brand token/);
   assert.throws(() => fillBrand("{{suite.short}}", brand), /Unknown brand token/);
   assert.throws(() => fillBrand("{{ kyverify }}", brand), /Unreplaced brand token/);
+});
+
+test("the build packages only wasm that matches wasm/SHA256SUMS", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "kyvwasm-"));
+  try {
+    mkdirSync(path.join(dir, "out"));
+    const good = Buffer.from("\0asm-good");
+    writeFileSync(path.join(dir, "out", "a.wasm"), good);
+    writeFileSync(path.join(dir, "SHA256SUMS"), `${createHash("sha256").update(good).digest("hex")}  a.wasm\n`);
+    assert.deepEqual([...readPinnedWasm(dir).keys()], ["a.wasm"]);
+    writeFileSync(path.join(dir, "out", "extra.js"), "x");
+    assert.throws(() => readPinnedWasm(dir), /does not list/);
+    rmSync(path.join(dir, "out", "extra.js"));
+    writeFileSync(path.join(dir, "out", "a.wasm"), Buffer.from("\0asm-evil"));
+    assert.throws(() => readPinnedWasm(dir), /does not match/);
+    rmSync(path.join(dir, "out", "a.wasm"));
+    assert.throws(() => readPinnedWasm(dir), /missing/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

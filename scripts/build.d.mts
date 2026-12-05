@@ -10,3 +10,6 @@ export function fillBrand(
   brand?: BrandBuild,
   escape?: (value: string) => string,
 ): string;
+
+/** Reads wasm/out, refusing any file that differs from wasm/SHA256SUMS or is not listed. */
+export function readPinnedWasm(dir?: string): Map<string, Buffer>;
