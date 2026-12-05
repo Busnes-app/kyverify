@@ -201,7 +201,17 @@ export class KyDriveLink {
       if ((await this.signed(tabId, origin, account, "GET", path)).status === 404) {
         KyDriveLink.ok(await this.signed(tabId, origin, account, "PUT", "/api/vault-keys", key));
       }
-      await this.checkEnrolled(tabId, origin, account, key);
+      try {
+        await this.checkEnrolled(tabId, origin, account, key);
+      } catch (err) {
+        // KyDrive holds another key, so this one was never enrolled. Any other error keeps it:
+        // the PUT may have landed, and no recovery key exists for it yet.
+        if (err instanceof LinkError && err.code === "key-mismatch") {
+          this.pending.delete(tabId);
+          await this.deps.keyCore({ op: "kydrive-forget", origin, account });
+        }
+        throw err;
+      }
       const rec = await this.key({ op: "kydrive-recovery", origin, account });
       KyDriveLink.ok(await this.signed(tabId, origin, account, "POST", "/api/vault-recovery", rec["upload"]));
       await this.key({ op: "kydrive-recovery-done", origin, account });

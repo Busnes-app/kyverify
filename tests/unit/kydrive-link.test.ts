@@ -135,6 +135,29 @@ test("an existing account opens with its recovery key, and a mismatched key is f
   await m.link.start(TAB);
   assert.deepEqual(await m.link.restore(TAB, "RECOVERY"), { ok: false, error: "key-mismatch" });
   assert.ok(m.keyOps.some((o) => o["op"] === "kydrive-forget"));
+
+  // Another device enrolls a different key between start's check and create's.
+  let raced = false;
+  const r = harness({
+    "PUT /api/vault-keys": () => {
+      raced = true;
+      return { status: 409, body: {} };
+    },
+  });
+  await r.link.start(TAB);
+  r.setEnrolled({ recipient: "age1other", signing: "x" });
+  assert.deepEqual(await r.link.create(TAB), { ok: false, error: "key-mismatch" });
+  assert.equal(raced, false, "the enrolled key is checked, not overwritten");
+  assert.ok(r.keyOps.some((o) => o["op"] === "kydrive-forget"), "the unenrolled new key is forgotten");
+  assert.deepEqual(await r.link.create(TAB), { ok: false, error: "no-link" });
+
+  // A transient failure after the PUT keeps the key: it may be enrolled, with no recovery key yet.
+  let gets = 0;
+  const t = harness({ [`GET /api/vault-keys/${USER}`]: () => (++gets < 3 ? { status: 404, body: {} } : { status: 500, body: {} }) });
+  await t.link.start(TAB);
+  assert.equal((await t.link.create(TAB)).ok, false);
+  assert.ok(t.keyOps.some((o) => o["op"] === "kydrive-create"));
+  assert.ok(!t.keyOps.some((o) => o["op"] === "kydrive-forget"));
 });
 
 test("refusals: unverified tab, step-up, a wrong state or redirect, a navigation mid-link", async () => {
