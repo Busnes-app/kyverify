@@ -8,7 +8,6 @@ import (
 	"context"
 	"crypto/sha512"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -132,7 +131,6 @@ type fixture struct {
 	dir     string
 	log     *testLog
 	url     string
-	keyPath string
 	pubPath string
 	policy  string
 	key     releaseKey
@@ -158,10 +156,8 @@ func newFixture(t *testing.T, witnessesThatCosign int) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.key = releaseKey{priv, seed(0x66)}
-	f.keyPath = filepath.Join(f.dir, "release.key")
-	kf, _ := json.Marshal(keyFile{keyFileType, hex.EncodeToString(seed(0x11)), hex.EncodeToString(seed(0x66))})
-	must(t, os.WriteFile(f.keyPath, kf, 0o600))
+	f.key = releaseKey{priv}
+	t.Cleanup(f.key.destroy)
 	f.pubPath = filepath.Join(f.dir, "release.pub")
 	must(t, os.WriteFile(f.pubPath, []byte(base64.StdEncoding.EncodeToString(priv.Public().Bytes())+"\n"), 0o644))
 
@@ -227,9 +223,9 @@ func (f *fixture) release(t *testing.T, name string, manifest []byte) string {
 	compact, _ := json.Marshal(v)
 	must(t, os.WriteFile(rp, compact, 0o644))
 	prefix := filepath.Join(f.dir, name)
-	if code, out := f.run(t, "sign", "-key", f.keyPath, "-manifest", mp, "-rebuilt", rp, "-out", prefix); code != 0 {
-		t.Fatalf("sign: %s", out)
-	}
+	m, err := readManifestPair(mp, rp)
+	must(t, err)
+	must(t, writeSignature(f.key, m, prefix))
 	env := prefix + ".envelope.json"
 	args := append([]string{"submit", "-signed", prefix + ".signed.json", "-req", prefix + ".req", "-out", env, "-timeout", "20s"}, f.trustArgs()...)
 	if code, out := f.run(t, args...); code != 0 {
@@ -299,45 +295,8 @@ func TestSignRefusesDifferentRebuild(t *testing.T) {
 	if code, out := f.run(t, "check", "-manifest", mp, "-rebuilt", rp); code == 0 || !strings.Contains(out, "differs") {
 		t.Fatalf("check must refuse a differing rebuild, got %d: %s", code, out)
 	}
-	code, out := f.run(t, "sign", "-key", f.keyPath, "-manifest", mp, "-rebuilt", rp, "-out", filepath.Join(f.dir, "x"))
-	if code == 0 || !strings.Contains(out, "differs") {
-		t.Fatalf("sign must refuse a differing rebuild, got %d: %s", code, out)
-	}
-	if _, err := os.Stat(filepath.Join(f.dir, "x.signed.json")); err == nil {
-		t.Fatal("sign wrote a signature for a differing rebuild")
-	}
-}
-
-func TestSignRefusesReadableKey(t *testing.T) {
-	f := newFixture(t, 2)
-	must(t, os.Chmod(f.keyPath, 0o640))
-	if _, err := readKey(f.keyPath); err == nil {
-		t.Fatal("a group-readable release key was accepted")
-	}
-}
-
-func TestKeygenNeverOverwrites(t *testing.T) {
-	dir := t.TempDir()
-	var out bytes.Buffer
-	if code := run(context.Background(), []string{"keygen", "-out", dir}, &out, &out); code != 0 {
-		t.Fatalf("keygen: %s", out.String())
-	}
-	first, _ := os.ReadFile(filepath.Join(dir, "release.key"))
-	if st, _ := os.Stat(filepath.Join(dir, "release.key")); st.Mode().Perm() != 0o600 {
-		t.Fatalf("release.key mode %v, want 0600", st.Mode().Perm())
-	}
-	if code := run(context.Background(), []string{"keygen", "-out", dir}, &out, &out); code == 0 {
-		t.Fatal("keygen overwrote an existing key")
-	}
-	if again, _ := os.ReadFile(filepath.Join(dir, "release.key")); !bytes.Equal(first, again) {
-		t.Fatal("release.key changed")
-	}
-	k, err := readKey(filepath.Join(dir, "release.key"))
-	must(t, err)
-	pubs, err := readPublicKeys([]string{filepath.Join(dir, "release.pub")})
-	must(t, err)
-	if pubs[0].ID() != k.public().ID() {
-		t.Fatal("release.pub does not match release.key")
+	if _, err := readManifestPair(mp, rp); err == nil {
+		t.Fatal("accepted different manifests")
 	}
 }
 
@@ -407,9 +366,9 @@ func TestSubmitRefusesTooFewCosignatures(t *testing.T) {
 	mp := filepath.Join(f.dir, "m.json")
 	must(t, os.WriteFile(mp, testManifest(42, 40), 0o644))
 	prefix := filepath.Join(f.dir, "r")
-	if code, out := f.run(t, "sign", "-key", f.keyPath, "-manifest", mp, "-rebuilt", mp, "-out", prefix); code != 0 {
-		t.Fatal(out)
-	}
+	m, err := readManifestPair(mp, mp)
+	must(t, err)
+	must(t, writeSignature(f.key, m, prefix))
 	args := append([]string{"submit", "-signed", prefix + ".signed.json", "-req", prefix + ".req", "-out", prefix + ".env", "-timeout", "3s"}, f.trustArgs()...)
 	if code, _ := f.run(t, args...); code == 0 {
 		t.Fatal("submit wrote an envelope without the witness quorum")
@@ -684,18 +643,5 @@ func TestPublishRefusesAnEnvelopeTooLargeForTheChannel(t *testing.T) {
 	got, _ := os.ReadFile(filepath.Join(feed, "releases", "kydrive-web", "stable.json"))
 	if len(got) != len(alone) {
 		t.Fatalf("channel file is %d bytes, want %d", len(got), len(alone))
-	}
-}
-
-// keygen never leaves a private key behind without its public key.
-func TestKeygenLeavesNoHalfPair(t *testing.T) {
-	dir := t.TempDir()
-	must(t, os.WriteFile(filepath.Join(dir, "release.pub"), []byte("old\n"), 0o644))
-	var out bytes.Buffer
-	if code := run(context.Background(), []string{"keygen", "-out", dir}, &out, &out); code == 0 {
-		t.Fatal("keygen succeeded over an existing release.pub")
-	}
-	if _, err := os.Stat(filepath.Join(dir, "release.key")); err == nil {
-		t.Fatal("keygen left a release.key without its release.pub")
 	}
 }

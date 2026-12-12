@@ -16,24 +16,41 @@ What comes out:
 
 ## What you need
 
-- An offline machine: a laptop booted from a fresh Linux live USB, with Wi-Fi and Bluetooth
+- An offline machine: a laptop booted from a fresh nonpersistent Linux amd64 live USB, with Wi-Fi and Bluetooth
   off in firmware and no network cable. It never goes online afterwards.
 - Two fresh USB drives for **KEY-A** and **KEY-B**, plus a separate plain **TRANSFER**
   drive for reviewed tools and public files. Never use either key drive for transfer.
   The live boot medium is separate too. Allow ports for two drives and one token at once.
   Remove the token after unlocking.
-- Prepare GNOME Disks or equivalent, cryptsetup, libfido2 tools and matching versions
-  of systemd-cryptenroll and systemd-cryptsetup with FIDO2 support. Disable disk swap,
-  hibernation, networking and automatic cloud or disk backups.
-- Choose the **terminal** flow below to keep review and approval entirely in the
-  verified Go binary. The **GUI** also needs a trusted system Python 3, PyQt6 and Qt
-  (`/usr/bin/python3 -I -c 'import PyQt6.QtWidgets'`). The build hash covers the
-  embedded GUI source, not these external packages. Use the terminal flow if you
-  have not vetted the graphical runtime. Test the live system before the ceremony.
+- Prepare cryptsetup, OpenSSL, libfido2 tools and matching versions of
+  systemd-cryptenroll and systemd-cryptsetup with FIDO2 support. Disable all swap
+  (including zram), hibernation, networking, session recording and automatic backups.
+  Check that `swapon --show` prints nothing.
+- Use a trusted local Linux **text console** for all key operations. Terminal
+  emulators, SSH and redirected input cannot provide approval. The optional
+  Python 3 / PyQt6 comparison window runs only on a separate preparation host
+  with public files. Never start it in a key session or trust it for approval.
 - Two Yubico Security Key NFC tokens for the optional FIDO2 unlock procedure below.
   Use USB. The hybrid signing key lives on the encrypted drives.
-- Two online build hosts with the same Go 1.27 patch, Linux architecture, Python 3
-  and reviewed checkout. Keep a trusted copy of the expected binary hash on paper.
+- Two online Linux amd64 build hosts with Go toolchain selection, Python 3 and
+  the same reviewed checkout. Keep a trusted copy of the binary hash on paper.
+
+### Verify the live system before connecting either drive
+
+One candidate is [Kubuntu 26.04.1 LTS amd64](https://cdimage.ubuntu.com/kubuntu/releases/26.04/release/).
+For `kubuntu-26.04.1-desktop-amd64.iso`, the
+[published SHA-256](https://cdimage.ubuntu.com/kubuntu/releases/26.04/release/SHA256SUMS)
+is `831e4d4bb85098339ba43d3502cd6619b27e76daf37246a084cd68a6413090b8`.
+Authenticate the signed checksum list with the independently verified Ubuntu image
+signing key and verify the ISO using [Ubuntu's instructions](https://documentation.ubuntu.com/security/software-integrity/image-verification/).
+Stop on a mismatch. The signer hash does not authenticate the operating system.
+
+Rehearse a nonpersistent boot without keys. Check console login as a regular user
+and the availability of the disk and token tools. Stage missing packages and their
+dependencies in advance from authenticated repositories. Record exact versions
+and SHA-256 hashes, verify them offline against a trusted copy of the list and
+keep the machine offline. Never connect a signing drive to install software.
+The candidate image and physical hardware still require owner testing.
 
 ## 1. Build the tool (online), twice
 
@@ -46,18 +63,32 @@ bash build-desktop.sh
 ```
 
 Build it again on a second machine from the same commit and compare the two `sha256sum`
-lines. Stop on any difference. The binary embeds the desktop source and the vendored
+lines. Stop on any difference. The script requires Go 1.27.4, Linux amd64 v1,
+`CGO_ENABLED=0` and `GOEXPERIMENT=nodwarf5,runtimesecret`. A default Go build
+lacks the required secret handling and refuses key operations. The binary embeds the desktop source and the vendored
 display name. The build hosts use Python to read the vendored title. The offline
-terminal flow has no Python or Qt runtime dependency. Copy only the verified
-`kyverify-release` executable to TRANSFER for this step.
+console needs neither Python nor Qt. Copy only the verified `kyverify-release`
+executable to TRANSFER for this step.
+
+The signer disables core dumps, refuses active non-loopback interfaces and swap,
+and clears its seed and file buffers. It tries to lock the private file page.
+Go’s experimental `runtime/secret` covers library calls and clears unreachable
+heap data during garbage collection. This cannot guarantee immediate erasure of
+every copy, including operating system buffers. Power off after the operation.
 
 ## Prepare both encrypted drives offline
 
-Do this **before** generating the signing key. In Disks, identify each fresh USB drive
+Do this **before** generating the signing key. Identify each fresh USB drive
 by capacity, model and physical removal/reinsertion. Formatting erases the selected
-volume. Use ext4 directly inside **LUKS2** with a different strong recovery passphrase
-on each drive. Choose an empty folder writable by the live user on each volume.
-Keep passphrases offline, apart from drives and tokens. A passphrase can unlock the
+volume. Use ext4 directly inside **LUKS2** with an empty folder writable by the live
+user on each volume.
+
+For **each** drive, the owner alone generates a different recovery secret on the
+offline console. Run [`openssl rand -hex 32`](https://docs.openssl.org/3.5/man1/openssl-rand/)
+once per drive. Stop on any error. Write all 64 hex digits (256 random bits) on
+paper and use them unchanged in the LUKS passphrase prompts. Never choose a phrase,
+save it to a file, paste it into a command or allow a password manager to remember it.
+Seal each record separately from drives and tokens. Each secret can unlock its
 drive on its own, even after token enrollment.
 
 To use the two security keys, set each token’s FIDO2 PIN with Yubico Authenticator
@@ -90,13 +121,15 @@ sudo /usr/lib/systemd/systemd-cryptsetup detach verify-test
 ```
 
 For actual use, attach with distinct mapping names such as `verify-a` and `verify-b`.
-Mount each unlocked ext4 filesystem in Disks. Unmount first and detach its mapping
+Mount each unlocked ext4 filesystem. Unmount first and detach its mapping
 when finished. The signer checks the mounted storage, not which unlock method was used.
 A token unlocks the drive for the whole mounted session. It does not approve each signature.
 
 ## 2. Make the key (offline)
 
-On the trusted offline machine, copy the tool into the live user's home. Verify the
+Start a fresh offline boot for private operations. Use a local text console
+(for example Ctrl+Alt+F3), with the graphical session stopped. Copy the tool
+into the live user's nonpersistent home. Verify the
 hash against the paper record **before** execution. Remove TRANSFER.
 
 ```bash
@@ -106,8 +139,7 @@ sha256sum ~/kyverify-release
 
 ### Terminal setup
 
-Choose one setup flow. Run as an ordinary user in a trusted local terminal. Both
-flows enforce the same offline and drive checks. Substitute your actual folders.
+Run as an ordinary user. Substitute your actual folders.
 Each terminal action shows the paths and reads the displayed confirmation phrase
 directly from the controlling terminal. Press Enter alone to cancel.
 
@@ -120,29 +152,10 @@ directly from the controlling terminal. Press Enter alone to cancel.
    `~/kyverify-release terminal export /media/key-b /media/transfer`. Check the ID
    against the paper record, unmount, lock and store both drives separately.
 
-### Graphical setup
-
-1. Unlock and mount both key drives. Run `~/kyverify-release gui` as the ordinary user.
-   The GUI refuses key operations with non-loopback network interfaces up, disk swap
-   enabled, or both folders on the same physical USB disk. These checks cannot establish
-   that the machine is trustworthy or that it stayed offline.
-2. Choose **Set up drives**, select KEY-A and KEY-B, verify the paths, then confirm
-   **Create key and backup** once. The tool generates one hybrid key, writes
-   `release.key` (0600) and `release.pub` on each drive, reopens both and compares
-   key IDs. Record the key ID, Sigsum key and Sigsum key hash on paper.
-3. If backup fails after creation, preserve KEY-A. Select it first and choose
-   **Back up existing key** with an empty destination on KEY-B. Never start a
-   second ceremony to repair a failed copy. Existing files are never replaced.
-4. Unmount and lock both. Reopen KEY-B alone and connect TRANSFER. Choose
-   **Export public key**, select KEY-B and TRANSFER, and confirm. Compare the displayed
-   ID with the paper record. Only `release.pub` is exported. Unmount and lock KEY-B.
-   Store the drives separately. Never carry `release.key` to TRANSFER, an online
-   machine, CI, a server or this repository.
-
-The original standalone `keygen` and `sign` commands do not enforce the host and
-drive checks used by `gui` and `terminal`. Never run `keygen`
-after a successful setup. A legacy backup with only `release.key` also needs its
-matching `release.pub` before either flow can use it.
+The tool writes `release.key` (0600) and `release.pub` on each encrypted drive,
+reopens both and compares key IDs. It refuses to replace existing files. Never
+carry `release.key` to TRANSFER, an online machine, CI, a server or this repository.
+The standalone `keygen` and `sign` commands are retired.
 
 ## 3. Choose the Sigsum log and witnesses (online)
 
@@ -202,25 +215,24 @@ flow):
 1. Online: copy CI's `kyverify-manifest.json` and your independent rebuild's manifest to
    TRANSFER as `ci-manifest.json` and `rebuilt-manifest.json`. Run
    `kyverify-release check -manifest ci-manifest.json -rebuilt rebuilt-manifest.json`.
-2. Offline, unlock either key drive. Choose one review path.
-   - **Terminal** — run `~/kyverify-release terminal sign /media/key-a /media/transfer`
-     with your actual folders. Go displays the release line before confirmation and
-     repeats it after signing. Type the displayed `SIGN <app>-<channel>-<sequence>`
-     only after checking the details below.
-   - **GUI** — open `~/kyverify-release gui` → **Sign release**. Select the key
-     folder and the TRANSFER folder containing the two named files. Choose
-     **Review release**. After checking the details below, acknowledge, choose
-     **Sign release** and confirm.
+   Optionally run `kyverify-release gui` on the preparation host and select the
+   public folder. Compare the documents, files and CSP. This step gives no approval.
+2. Offline, repeat the fresh boot and executable hash check in step 2. Unlock
+   either key drive and mount TRANSFER. Run
+   `~/kyverify-release terminal sign /media/key-a /media/transfer` on the local
+   Linux text console with your actual folders. Go displays the release line
+   before confirmation and repeats it after signing.
 
    Compare the app, version, channel, source repository,
    full commit, sequence, minimum sequence, digest and key ID against the release
    record and paper fingerprint. Verify the rebuild was independent, the CSP passed
    extension checks and the sequence and rollback floor follow feed policy. Matching
    files alone cannot prove these. Choosing `min_sequence` is your call (owner Q10).
+   Type the displayed `SIGN <app>-<channel>-<sequence>` only after those checks.
    After approval, the signer reads both files again
    and refuses a change in the canonical digest or key ID. Carry only
    `<app>-<channel>-<sequence>.signed.json` and the matching `.req` back.
-   Unmount and lock the key drive immediately.
+   Unmount and lock the key drive immediately, then power off.
 3. Online: `submit`, `verify`, then `publish` to the feed and upload the envelope to the
    GitHub release and the app servers' well-known path.
 

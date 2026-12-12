@@ -11,7 +11,7 @@ import (
 // This path deliberately never starts the desktop interpreter. Keep both
 // directory descriptors open while the operator compares the review to paper.
 func runTerminal(action string, a, b volume, in io.Reader, out io.Writer, recheck func() error) error {
-	var approval []string
+	var approval *offlineResult
 	var summary string
 	phrase := strings.ToUpper(action)
 	switch action {
@@ -28,7 +28,7 @@ func runTerminal(action string, a, b volume, in io.Reader, out io.Writer, rechec
 		}
 		summary = releaseLine(review)
 		phrase += " " + review.Prefix
-		approval = []string{review.ID, review.Digest}
+		approval = review
 	default:
 		return errors.New("unknown terminal operation")
 	}
@@ -61,6 +61,6 @@ func runTerminal(action string, a, b volume, in io.Reader, out io.Writer, rechec
 
 func releaseLine(result *offlineResult) string {
 	m := result.Manifest
-	return fmt.Sprintf("%s %s %s sequence %s minimum %s created %s source %s commit %s manifest SHA-256 %s key %s",
+	return fmt.Sprintf("%s %s %s sequence %s min_sequence %s created %s source %s commit %s manifest SHA-256 %s key %s",
 		m.App, m.Version, m.Channel, m.Sequence, m.MinSequence, m.Created, m.Source.Repo, m.Source.Commit, result.Digest, result.ID)
 }

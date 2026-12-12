@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -16,8 +17,6 @@ MANIFEST = ENVELOPE["manifest"]
 REVIEW = {
     "manifest": MANIFEST,
     "digest": hashlib.sha256(json.dumps(MANIFEST, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
-    "id": ENVELOPE["signatures"][0]["key_id"],
-    "prefix": "kydrive-web-stable-42",
 }
 
 
@@ -33,62 +32,45 @@ class DesktopTest(unittest.TestCase):
         self.addCleanup(self.ui.close)
 
     @patch("desktop.subprocess.run")
-    def test_writes_require_confirmation(self, run):
-        ui = self.ui
-        self.assertFalse(ui.action.isEnabled())
-        ui.primary.setText("/key-a")
-        ui.backup.setText("/key-b")
-        with patch.object(ui, "confirm", return_value=False) as confirm:
-            ui.action.click()
-            ui.recover.click()
-            ui.tabs.button(1).click()
-            self.assertTrue(ui.backup.isHidden())
-            self.assertFalse(ui.action.isEnabled())
-            ui.transfer.setText("/transfer")
-            ui.action.click()
-            self.assertEqual([c.args[0] for c in confirm.call_args_list], ["create", "backup", "export"])
-        run.assert_not_called()
-
-    @patch("desktop.subprocess.run")
-    def test_review_binding(self, run):
+    def test_public_comparison_only(self, run):
         run.return_value = subprocess.CompletedProcess([], 0, json.dumps(REVIEW), "")
         ui = self.ui
-        ui.tabs.button(2).click()
-        ui.primary.setText("/key-a")
+        self.assertFalse(ui.action.isEnabled())
         ui.transfer.setText("/transfer")
         ui.action.click()
-        for expected in [REVIEW["id"], REVIEW["digest"], MANIFEST["source"]["commit"], "Minimum 39"]:
+        for expected in [REVIEW["digest"], MANIFEST["source"]["commit"], "Minimum 39",
+                         MANIFEST["csp"], *MANIFEST["files"], *MANIFEST["documents"]]:
             self.assertIn(expected, ui.details.toPlainText())
-        self.assertFalse(ui.action.isEnabled())
-        ui.ack.click()
-        self.assertTrue(ui.action.isEnabled())
-        ui.primary.setText("/key-b")
-        self.assertIsNone(ui.review)
-        self.assertFalse(ui.ack.isChecked())
         ui.action.click()
-        ui.ack.click()
-        with patch.object(ui, "confirm", return_value=True):
-            ui.action.click()
-        self.assertEqual(run.call_args.args[0], ["signer", "gui", "sign", "/key-b", "/transfer",
-                                               REVIEW["id"], REVIEW["digest"]])
-        self.assertIn(REVIEW["prefix"] + ".req", ui.details.toPlainText())
-        self.assertFalse(ui.action.isEnabled())
+        for call in run.call_args_list:
+            self.assertEqual(call.args[0], ["signer", "gui", "review", "/transfer"])
+        ui.transfer.setText("/another")
+        self.assertNotIn(REVIEW["digest"], ui.details.toPlainText())
 
     @patch("desktop.subprocess.run")
-    def test_failure_clears_approval(self, run):
+    def test_failure_clears_comparison(self, run):
         run.side_effect = [subprocess.CompletedProcess([], 0, json.dumps(REVIEW), ""),
                            subprocess.CompletedProcess([], 1, "", "release changed")]
         ui = self.ui
-        ui.switch(2)
-        ui.primary.setText("/key-a")
         ui.transfer.setText("/transfer")
         ui.action.click()
-        ui.ack.click()
-        with patch.object(ui, "confirm", return_value=True):
-            ui.action.click()
-        self.assertIsNone(ui.review)
+        ui.action.click()
+        self.assertNotIn(REVIEW["digest"], ui.details.toPlainText())
         self.assertIn("release changed", ui.message.text())
-        self.assertEqual(ui.action.text(), "Review release")
+
+    def test_real_go_comparison(self):
+        ui = self.ui
+        ui.executable = str(ROOT / "kyverify-release")
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("ci-manifest.json", "rebuilt-manifest.json"):
+                (Path(folder) / name).write_text(json.dumps(MANIFEST))
+            ui.transfer.setText(folder)
+            ui.action.click()
+            self.assertIn(REVIEW["digest"], ui.details.toPlainText(), ui.message.text())
+            (Path(folder) / "rebuilt-manifest.json").write_text("{}")
+            ui.action.click()
+            self.assertIn("differs", ui.message.text())
+            self.assertEqual(len(list(Path(folder).iterdir())), 2)
 
 
 if __name__ == "__main__":

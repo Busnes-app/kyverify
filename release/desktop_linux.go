@@ -29,8 +29,8 @@ var desktopTitle = "Offline release signer"
 
 func init() { desktop = runDesktop }
 
-// Only the short-lived Go process opens the private file. The Qt process
-// receives review data, public identifiers and output names.
+// The graphical helper accepts one public folder. It has no operation that
+// opens a signing volume, accepts an approval or writes a file.
 func runDesktop(mode string, args []string, out io.Writer) error {
 	if mode == "gui" && len(args) == 0 {
 		// Reuse this running executable even if the original path changes.
@@ -39,8 +39,26 @@ func runDesktop(mode string, args []string, out io.Writer) error {
 		cmd.Stderr = os.Stderr
 		return cmd.Run()
 	}
-	if !validOperation(mode, args) {
-		return errors.New("use gui or terminal create|backup|export|sign KEY_DIR SECOND_DIR")
+	if mode == "gui" {
+		if len(args) != 2 || args[0] != "review" {
+			return errors.New("gui supports public manifest review only")
+		}
+		m, err := desktopManifest(args[1])
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(offlineResult{Manifest: m, Digest: fmt.Sprintf("%x", leafMessage(m))})
+	}
+	if mode != "terminal" || !validOperation(args) {
+		return errors.New("use terminal create|backup|export|sign KEY_DIR SECOND_DIR")
+	}
+	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		return errors.New("approval requires a controlling terminal")
+	}
+	defer tty.Close()
+	if err := checkConsole(tty); err != nil {
+		return err
 	}
 	if err := offlineHost(); err != nil {
 		return err
@@ -56,32 +74,34 @@ func runDesktop(mode string, args []string, out io.Writer) error {
 		return fmt.Errorf("second drive: %w", err)
 	}
 	defer b.file.Close()
-	if mode == "terminal" {
-		tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
-		if err != nil {
-			return errors.New("terminal approval requires a controlling terminal")
-		}
-		defer tty.Close()
-		return runTerminal(args[0], a, b, tty, tty, offlineHost)
-	}
-	result, err := operate(args[0], a, b, args[3:])
-	if err != nil {
-		return err
-	}
-	return json.NewEncoder(out).Encode(result)
+	return protectedTerminal(func() error {
+		return runTerminal(args[0], a, b, tty, tty, func() error {
+			if err := checkConsole(tty); err != nil {
+				return err
+			}
+			return offlineHost()
+		})
+	})
 }
 
-func validOperation(mode string, args []string) bool {
-	if len(args) == 0 {
+// Linux virtual consoles implement KDGETMODE. A pseudoterminal supplied
+// by a graphical process must never serve as the approval channel.
+func checkConsole(tty *os.File) error {
+	const kdGetMode = 0x4b3b // linux/kd.h
+	mode, err := unix.IoctlGetInt(int(tty.Fd()), kdGetMode)
+	if err != nil || mode != 0 { // KD_TEXT
+		return errors.New("use a local Linux text console for approval")
+	}
+	return nil
+}
+
+func validOperation(args []string) bool {
+	if len(args) != 3 {
 		return false
 	}
 	switch args[0] {
-	case "create", "backup", "export":
-		return len(args) == 3
-	case "review":
-		return mode == "gui" && len(args) == 3
-	case "sign":
-		return mode == "gui" && len(args) == 5 || mode == "terminal" && len(args) == 3
+	case "create", "backup", "export", "sign":
+		return true
 	}
 	return false
 }
@@ -113,10 +133,8 @@ func checkHost(interfaces []net.Interface, swap string) error {
 			return errors.New("disable all network interfaces except loopback on the offline machine")
 		}
 	}
-	for _, line := range strings.Split(strings.TrimSpace(swap), "\n")[1:] {
-		if !regexp.MustCompile(`^/dev/zram[0-9]+\s`).MatchString(line) {
-			return errors.New("disable disk swap on the offline machine")
-		}
+	if strings.Contains(strings.TrimSpace(swap), "\n") || !strings.HasPrefix(swap, "Filename") {
+		return errors.New("disable all swap on the offline machine")
 	}
 	return nil
 }
@@ -175,7 +193,7 @@ func usbDisk(dev string, key bool) (string, error) {
 	return disk, nil
 }
 
-func desktopFile(path string, private bool) ([]byte, os.FileInfo, error) {
+func desktopFile(path string, private []byte) ([]byte, os.FileInfo, error) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, nil, err
@@ -183,8 +201,15 @@ func desktopFile(path string, private bool) ([]byte, os.FileInfo, error) {
 	f := os.NewFile(uintptr(fd), path)
 	defer f.Close()
 	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || (private && st.Mode().Perm() != 0600) {
+	if err != nil || !st.Mode().IsRegular() || (private != nil && st.Mode().Perm() != 0600) {
 		return nil, nil, errors.New("expected a regular file, with mode 0600 for the private key")
+	}
+	if private != nil {
+		n, err := io.ReadFull(f, private)
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, nil, errors.New("empty, unreadable or oversized private key")
+		}
+		return private[:n], st, nil
 	}
 	const limit = 2 << 20
 	b, err := io.ReadAll(io.LimitReader(f, limit+1))
@@ -195,28 +220,33 @@ func desktopFile(path string, private bool) ([]byte, os.FileInfo, error) {
 }
 
 func checkedKey(dir string) (releaseKey, error) {
-	b, _, err := desktopFile(dir+"/release.key", true)
+	page, err := newKeyPage()
+	if err != nil {
+		return releaseKey{}, err
+	}
+	defer page.destroy()
+	b, _, err := desktopFile(dir+"/release.key", page)
 	if err != nil {
 		return releaseKey{}, errors.New("cannot read release.key as a private 0600 file")
 	}
-	defer clear(b)
 	k, err := decodeKey(b)
 	if err != nil {
 		return releaseKey{}, errors.New("invalid release key")
 	}
-	pub, _, err := desktopFile(dir+"/release.pub", false)
+	pub, _, err := desktopFile(dir+"/release.pub", nil)
 	if err != nil || !bytes.Equal(pub, publicBytes(k)) {
+		k.destroy()
 		return releaseKey{}, errors.New("release.pub is missing or does not match the signing key")
 	}
 	return k, nil
 }
 
 func desktopManifest(dir string) (*Manifest, error) {
-	ci, a, err := desktopFile(dir+"/ci-manifest.json", false)
+	ci, a, err := desktopFile(dir+"/ci-manifest.json", nil)
 	if err != nil {
 		return nil, errors.New("cannot read ci-manifest.json")
 	}
-	other, b, err := desktopFile(dir+"/rebuilt-manifest.json", false)
+	other, b, err := desktopFile(dir+"/rebuilt-manifest.json", nil)
 	if err != nil || os.SameFile(a, b) {
 		return nil, errors.New("provide a separate rebuilt-manifest.json")
 	}
@@ -233,7 +263,7 @@ func desktopManifest(dir string) (*Manifest, error) {
 
 // Only public fields cross the UI boundary.
 type offlineResult struct {
-	ID       string    `json:"id"`
+	ID       string    `json:"id,omitempty"`
 	Sigsum   string    `json:"sigsum,omitempty"`
 	Hash     string    `json:"hash,omitempty"`
 	Digest   string    `json:"digest,omitempty"`
@@ -241,7 +271,7 @@ type offlineResult struct {
 	Prefix   string    `json:"prefix,omitempty"`
 }
 
-func operate(action string, first, second volume, approval []string) (*offlineResult, error) {
+func operate(action string, first, second volume, approval *offlineResult) (*offlineResult, error) {
 	if first.disk == second.disk {
 		return nil, errors.New("choose two physically separate USB drives")
 	}
@@ -256,7 +286,7 @@ func operate(action string, first, second volume, approval []string) (*offlineRe
 			}
 		}
 		if action == "create" {
-			if _, err := generateKey(a); err != nil {
+			if err := generateKey(a); err != nil {
 				return nil, errors.New("cannot create the key. Check permissions and existing files on KEY-A")
 			}
 		}
@@ -265,6 +295,7 @@ func operate(action string, first, second volume, approval []string) (*offlineRe
 	if err != nil {
 		return nil, err
 	}
+	defer k.destroy()
 	id := k.public().ID()
 	info := &offlineResult{ID: id}
 	switch action {
@@ -273,6 +304,7 @@ func operate(action string, first, second volume, approval []string) (*offlineRe
 			return nil, errors.New("KEY-A holds the key. Keep it safe and retry Backup with an empty KEY-B folder")
 		}
 		copyKey, err := checkedKey(b)
+		defer copyKey.destroy()
 		if err != nil || copyKey.public().ID() != id {
 			return nil, errors.New("backup verification failed. Preserve KEY-A and inspect KEY-B")
 		}
@@ -289,12 +321,12 @@ func operate(action string, first, second volume, approval []string) (*offlineRe
 	return info, nil
 }
 
-func releaseOperation(action, a, b string, approval []string) (*offlineResult, error) {
+func releaseOperation(action, a, b string, approval *offlineResult) (*offlineResult, error) {
 	m, err := desktopManifest(b)
 	if err != nil {
 		return nil, err
 	}
-	data, _, err := desktopFile(a+"/release.pub", false)
+	data, _, err := desktopFile(a+"/release.pub", nil)
 	if err != nil {
 		return nil, errors.New("cannot read the public key on the signing drive")
 	}
@@ -309,10 +341,11 @@ func releaseOperation(action, a, b string, approval []string) (*offlineResult, e
 	digest := fmt.Sprintf("%x", leafMessage(m))
 	prefix := fmt.Sprintf("%s-%s-%s", m.App, m.Channel, m.Sequence)
 	if action == "sign" {
-		if len(approval) != 2 || approval[0] != pub.ID() || approval[1] != digest {
+		if approval == nil || approval.ID != pub.ID() || approval.Digest != digest {
 			return nil, errors.New("key or release changed. Review again")
 		}
 		k, err := checkedKey(a)
+		defer k.destroy()
 		if err != nil || k.public().ID() != pub.ID() {
 			return nil, errors.New("cannot confirm the reviewed key. Check release.key, mode 0600 and release.pub")
 		}

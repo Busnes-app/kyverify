@@ -11,17 +11,14 @@ import (
 
 func TestTerminalCommands(t *testing.T) {
 	for _, args := range [][]string{nil, {"review", "a", "b"}, {"sign", "a", "b", "id", "digest"}, {"create", "a", "b", "CREATE"}} {
-		if validOperation("terminal", args) {
+		if validOperation(args) {
 			t.Fatalf("unexpected command accepted %q", args)
 		}
 	}
 	for _, action := range []string{"create", "backup", "export", "sign"} {
-		if !validOperation("terminal", []string{action, "a", "b"}) {
+		if !validOperation([]string{action, "a", "b"}) {
 			t.Fatalf("refused %s", action)
 		}
-	}
-	if validOperation("gui", []string{"sign", "a", "b"}) || !validOperation("gui", []string{"sign", "a", "b", "id", "digest"}) {
-		t.Fatal("GUI sign requires the reviewed ID and digest")
 	}
 }
 
@@ -80,7 +77,7 @@ func TestTerminalApproval(t *testing.T) {
 	review, err := operate("review", key, transfer, nil)
 	must(t, err)
 	must(t, sign(phrase, ok))
-	for _, value := range []string{"kydrive-web 2026.12.3 stable sequence 3 minimum 2", review.ID,
+	for _, value := range []string{"kydrive-web 2026.12.3 stable sequence 3 min_sequence 2", review.ID,
 		review.Digest, review.Manifest.Source.Commit, review.Manifest.Source.Repo, review.Manifest.Created} {
 		if strings.Count(out.String(), value) != 2 {
 			t.Fatalf("missing or inconsistent review and signed lines for %s", value)
