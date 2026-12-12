@@ -79,7 +79,7 @@ func TestDesktopCeremony(t *testing.T) {
 	for _, v := range []volume{a, b} {
 		k, err := checkedKey(v.path())
 		must(t, err)
-		if result["id"] != k.public().ID() {
+		if result.ID != k.public().ID() {
 			t.Fatal("wrong key ID")
 		}
 	}
@@ -107,12 +107,12 @@ func TestDesktopCeremony(t *testing.T) {
 	}
 	keys, err := readPublicKeys([]string{transfer.path() + "/release.pub"})
 	must(t, err)
-	if keys[0].ID() != export["id"] || export["id"] != result["id"] {
+	if keys[0].ID() != export.ID || export.ID != result.ID {
 		t.Fatal("wrong public export")
 	}
 	_, err = operate("export", a, transfer, nil)
 	mustRefuse(t, err)
-	for _, info := range []map[string]any{result, export} {
+	for _, info := range []*offlineResult{result, export} {
 		wire, err := json.Marshal(info)
 		must(t, err)
 		var priv keyFile
@@ -155,7 +155,7 @@ func TestDesktopReviewAndSign(t *testing.T) {
 	must(t, os.Rename(private, private+".away"))
 	review, err := operate("review", key, transfer, nil)
 	must(t, err)
-	approval := []string{review["id"].(string), review["digest"].(string)}
+	approval := []string{review.ID, review.Digest}
 	_, err = operate("sign", key, transfer, approval)
 	mustRefuse(t, err)
 	must(t, os.Rename(private+".away", private))

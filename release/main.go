@@ -2,6 +2,7 @@
 // manifests (spec §1). See docs/release-signing.md and
 // docs/runbooks/release-key-ceremony.md.
 //
+//	terminal create|backup|export|sign KEY_DIR SECOND_DIR  offline: approve in a Linux terminal
 //	gui                                                  offline: Linux desktop signer
 //	check   -manifest M [-rebuilt R]                      app CI: validate, and compare a rebuild
 //	keygen  -out DIR                                     offline: make the release key
@@ -47,7 +48,7 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: kyverify-release gui|check|keygen|sign|submit|verify|publish|monitor|pins [flags]")
+		fmt.Fprintln(stderr, "usage: kyverify-release gui|terminal|check|keygen|sign|submit|verify|publish|monitor|pins [flags]")
 		return 1
 	}
 	err := dispatch(ctx, args[0], args[1:], stdout)
@@ -85,15 +86,15 @@ func trustFlags(fs *flag.FlagSet) func() (Trust, error) {
 	}
 }
 
-var desktop = func([]string, io.Writer) error {
+var desktop = func(string, []string, io.Writer) error {
 	return errors.New("the offline desktop requires Linux")
 }
 
 func dispatch(ctx context.Context, cmd string, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	switch cmd {
-	case "gui":
-		return desktop(args, out)
+	case "gui", "terminal":
+		return desktop(cmd, args, out)
 	case "keygen":
 		dir := fs.String("out", "", "directory for release.key and release.pub (must not hold them yet)")
 		if err := fs.Parse(args); err != nil || *dir == "" {

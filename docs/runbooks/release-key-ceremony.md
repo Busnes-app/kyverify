@@ -22,11 +22,14 @@ What comes out:
   drive for reviewed tools and public files. Never use either key drive for transfer.
   The live boot medium is separate too. Allow ports for two drives and one token at once.
   Remove the token after unlocking.
-- For the graphical flow, prepare the live system with system Python 3 and PyQt6
-  (`/usr/bin/python3 -I -c 'import PyQt6.QtWidgets'`), GNOME Disks or equivalent,
-  cryptsetup, libfido2 tools and matching versions of systemd-cryptenroll and
-  systemd-cryptsetup with FIDO2 support. Test the environment before the ceremony.
-  Disable disk swap, hibernation, networking and automatic cloud or disk backups.
+- Prepare GNOME Disks or equivalent, cryptsetup, libfido2 tools and matching versions
+  of systemd-cryptenroll and systemd-cryptsetup with FIDO2 support. Disable disk swap,
+  hibernation, networking and automatic cloud or disk backups.
+- Choose the **terminal** flow below to keep review and approval entirely in the
+  verified Go binary. The **GUI** also needs a trusted system Python 3, PyQt6 and Qt
+  (`/usr/bin/python3 -I -c 'import PyQt6.QtWidgets'`). The build hash covers the
+  embedded GUI source, not these external packages. Use the terminal flow if you
+  have not vetted the graphical runtime. Test the live system before the ceremony.
 - Two Yubico Security Key NFC tokens for the optional FIDO2 unlock procedure below.
   Use USB. The hybrid signing key lives on the encrypted drives.
 - Two online build hosts with the same Go 1.27 patch, Linux architecture, Python 3
@@ -44,7 +47,8 @@ bash build-desktop.sh
 
 Build it again on a second machine from the same commit and compare the two `sha256sum`
 lines. Stop on any difference. The binary embeds the desktop source and the vendored
-display name. Python and Qt come from the trusted live system. Copy only the verified
+display name. The build hosts use Python to read the vendored title. The offline
+terminal flow has no Python or Qt runtime dependency. Copy only the verified
 `kyverify-release` executable to TRANSFER for this step.
 
 ## Prepare both encrypted drives offline
@@ -100,6 +104,24 @@ install -m 700 /media/transfer/kyverify-release ~/kyverify-release
 sha256sum ~/kyverify-release
 ```
 
+### Terminal setup
+
+Choose one setup flow. Run as an ordinary user in a trusted local terminal. Both
+flows enforce the same offline and drive checks. Substitute your actual folders.
+Each terminal action shows the paths and reads the displayed confirmation phrase
+directly from the controlling terminal. Press Enter alone to cancel.
+
+1. Unlock and mount both key drives. Run `~/kyverify-release terminal create /media/key-a /media/key-b`
+   once. After both copies verify, record the key ID, Sigsum key and Sigsum key hash
+   on paper. If backup fails, preserve KEY-A and use
+   `~/kyverify-release terminal backup /media/key-a /media/key-b` with an empty
+   destination on KEY-B. Do not generate another key.
+2. Unmount and lock both. Reopen KEY-B alone and connect TRANSFER. Run
+   `~/kyverify-release terminal export /media/key-b /media/transfer`. Check the ID
+   against the paper record, unmount, lock and store both drives separately.
+
+### Graphical setup
+
 1. Unlock and mount both key drives. Run `~/kyverify-release gui` as the ordinary user.
    The GUI refuses key operations with non-loopback network interfaces up, disk swap
    enabled, or both folders on the same physical USB disk. These checks cannot establish
@@ -117,10 +139,10 @@ sha256sum ~/kyverify-release
    Store the drives separately. Never carry `release.key` to TRANSFER, an online
    machine, CI, a server or this repository.
 
-The original CLI remains available for experienced operators. Its `keygen` and
-`sign` commands do not enforce the GUI’s host and drive checks. Never run `keygen`
+The original standalone `keygen` and `sign` commands do not enforce the host and
+drive checks used by `gui` and `terminal`. Never run `keygen`
 after a successful setup. A legacy backup with only `release.key` also needs its
-matching `release.pub` before the GUI can use it.
+matching `release.pub` before either flow can use it.
 
 ## 3. Choose the Sigsum log and witnesses (online)
 
@@ -180,14 +202,22 @@ flow):
 1. Online: copy CI's `kyverify-manifest.json` and your independent rebuild's manifest to
    TRANSFER as `ci-manifest.json` and `rebuilt-manifest.json`. Run
    `kyverify-release check -manifest ci-manifest.json -rebuilt rebuilt-manifest.json`.
-2. Offline, unlock either key drive. Open `~/kyverify-release gui` → **Sign release**.
-   Select its key folder and the TRANSFER folder containing the two named files.
-   Choose **Review release**. Compare the app, version, channel, source repository,
+2. Offline, unlock either key drive. Choose one review path.
+   - **Terminal** — run `~/kyverify-release terminal sign /media/key-a /media/transfer`
+     with your actual folders. Go displays the release line before confirmation and
+     repeats it after signing. Type the displayed `SIGN <app>-<channel>-<sequence>`
+     only after checking the details below.
+   - **GUI** — open `~/kyverify-release gui` → **Sign release**. Select the key
+     folder and the TRANSFER folder containing the two named files. Choose
+     **Review release**. After checking the details below, acknowledge, choose
+     **Sign release** and confirm.
+
+   Compare the app, version, channel, source repository,
    full commit, sequence, minimum sequence, digest and key ID against the release
    record and paper fingerprint. Verify the rebuild was independent, the CSP passed
    extension checks and the sequence and rollback floor follow feed policy. Matching
    files alone cannot prove these. Choosing `min_sequence` is your call (owner Q10).
-   Acknowledge, choose **Sign release**, and confirm. The signer reads both files again
+   After approval, the signer reads both files again
    and refuses a change in the canonical digest or key ID. Carry only
    `<app>-<channel>-<sequence>.signed.json` and the matching `.req` back.
    Unmount and lock the key drive immediately.

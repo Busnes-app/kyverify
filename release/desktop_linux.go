@@ -31,16 +31,16 @@ func init() { desktop = runDesktop }
 
 // Only the short-lived Go process opens the private file. The Qt process
 // receives review data, public identifiers and output names.
-func runDesktop(args []string, out io.Writer) error {
-	if len(args) == 0 {
+func runDesktop(mode string, args []string, out io.Writer) error {
+	if mode == "gui" && len(args) == 0 {
 		// Reuse this running executable even if the original path changes.
 		exe := fmt.Sprintf("/proc/%d/exe", os.Getpid())
 		cmd := exec.Command("/usr/bin/python3", "-I", "-c", desktopSource, exe, desktopTitle)
 		cmd.Stderr = os.Stderr
 		return cmd.Run()
 	}
-	if len(args) != 3 && len(args) != 5 {
-		return errors.New("start the desktop with gui")
+	if !validOperation(mode, args) {
+		return errors.New("use gui or terminal create|backup|export|sign KEY_DIR SECOND_DIR")
 	}
 	if err := offlineHost(); err != nil {
 		return err
@@ -56,11 +56,34 @@ func runDesktop(args []string, out io.Writer) error {
 		return fmt.Errorf("second drive: %w", err)
 	}
 	defer b.file.Close()
+	if mode == "terminal" {
+		tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+		if err != nil {
+			return errors.New("terminal approval requires a controlling terminal")
+		}
+		defer tty.Close()
+		return runTerminal(args[0], a, b, tty, tty, offlineHost)
+	}
 	result, err := operate(args[0], a, b, args[3:])
 	if err != nil {
 		return err
 	}
 	return json.NewEncoder(out).Encode(result)
+}
+
+func validOperation(mode string, args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "create", "backup", "export":
+		return len(args) == 3
+	case "review":
+		return mode == "gui" && len(args) == 3
+	case "sign":
+		return mode == "gui" && len(args) == 5 || mode == "terminal" && len(args) == 3
+	}
+	return false
 }
 
 func offlineHost() error {
@@ -208,7 +231,17 @@ func desktopManifest(dir string) (*Manifest, error) {
 	return m, nil
 }
 
-func operate(action string, first, second volume, approval []string) (map[string]any, error) {
+// Only public fields cross the UI boundary.
+type offlineResult struct {
+	ID       string    `json:"id"`
+	Sigsum   string    `json:"sigsum,omitempty"`
+	Hash     string    `json:"hash,omitempty"`
+	Digest   string    `json:"digest,omitempty"`
+	Manifest *Manifest `json:"manifest,omitempty"`
+	Prefix   string    `json:"prefix,omitempty"`
+}
+
+func operate(action string, first, second volume, approval []string) (*offlineResult, error) {
 	if first.disk == second.disk {
 		return nil, errors.New("choose two physically separate USB drives")
 	}
@@ -233,7 +266,7 @@ func operate(action string, first, second volume, approval []string) (map[string
 		return nil, err
 	}
 	id := k.public().ID()
-	info := map[string]any{"id": id}
+	info := &offlineResult{ID: id}
 	switch action {
 	case "create", "backup":
 		if err := storeKey(b, k); err != nil {
@@ -244,8 +277,8 @@ func operate(action string, first, second volume, approval []string) (map[string
 			return nil, errors.New("backup verification failed. Preserve KEY-A and inspect KEY-B")
 		}
 		ed := edPublic(k.public())
-		info["sigsum"] = hex.EncodeToString(ed[:])
-		info["hash"] = fmt.Sprintf("%x", crypto.HashBytes(ed[:]))
+		info.Sigsum = hex.EncodeToString(ed[:])
+		info.Hash = fmt.Sprintf("%x", crypto.HashBytes(ed[:]))
 	case "export":
 		if err := writeNew(b+"/release.pub", publicBytes(k), 0644); err != nil {
 			return nil, errors.New("cannot write release.pub. Choose a writable folder without that file")
@@ -256,7 +289,7 @@ func operate(action string, first, second volume, approval []string) (map[string
 	return info, nil
 }
 
-func releaseOperation(action, a, b string, approval []string) (map[string]any, error) {
+func releaseOperation(action, a, b string, approval []string) (*offlineResult, error) {
 	m, err := desktopManifest(b)
 	if err != nil {
 		return nil, err
@@ -287,5 +320,5 @@ func releaseOperation(action, a, b string, approval []string) (map[string]any, e
 			return nil, errors.New("cannot save both outputs. Check free space, permissions and existing release files")
 		}
 	}
-	return map[string]any{"id": pub.ID(), "digest": digest, "manifest": m, "prefix": prefix}, nil
+	return &offlineResult{ID: pub.ID(), Digest: digest, Manifest: m, Prefix: prefix}, nil
 }
