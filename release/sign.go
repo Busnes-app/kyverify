@@ -63,17 +63,27 @@ func generateKey(dir string) (releaseKey, error) {
 	if err != nil {
 		return releaseKey{}, err
 	}
-	m, e := priv.Seeds()
+	_, e := priv.Seeds()
+	k := releaseKey{priv, e}
+	return k, storeKey(dir, k)
+}
+
+func publicBytes(k releaseKey) []byte {
+	return []byte(base64.StdEncoding.EncodeToString(k.public().Bytes()) + "\n")
+}
+
+func storeKey(dir string, k releaseKey) error {
+	m, e := k.priv.Seeds()
 	kf, _ := json.MarshalIndent(keyFile{keyFileType, hex.EncodeToString(m), hex.EncodeToString(e)}, "", "  ")
 	if err := writeNew(dir+"/release.key", append(kf, '\n'), 0o600); err != nil {
-		return releaseKey{}, err
+		return err
 	}
-	pub := base64.StdEncoding.EncodeToString(priv.Public().Bytes()) + "\n"
-	if err := writeNew(dir+"/release.pub", []byte(pub), 0o644); err != nil {
+
+	if err := writeNew(dir+"/release.pub", publicBytes(k), 0o644); err != nil {
 		os.Remove(dir + "/release.key") // never leave a private key without its public key
-		return releaseKey{}, err
+		return err
 	}
-	return releaseKey{priv, e}, nil
+	return nil
 }
 
 func readKey(path string) (releaseKey, error) {
@@ -88,9 +98,13 @@ func readKey(path string) (releaseKey, error) {
 	if err != nil {
 		return releaseKey{}, err
 	}
+	return decodeKey(b)
+}
+
+func decodeKey(b []byte) (releaseKey, error) {
 	var kf keyFile
 	if err := decodeStrict(b, &kf); err != nil || kf.Type != keyFileType {
-		return releaseKey{}, fmt.Errorf("%s is not a %s file", path, keyFileType)
+		return releaseKey{}, fmt.Errorf("expected a %s file", keyFileType)
 	}
 	m, err1 := hex.DecodeString(kf.MLDSA65Seed)
 	e, err2 := hex.DecodeString(kf.Ed25519Seed)

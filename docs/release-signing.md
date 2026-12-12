@@ -80,7 +80,10 @@ go run github.com/Busnes-app/kyverify/release@<kyverify commit> check \
 1. **Independent rebuild.** Someone other than CI rebuilds the tag and makes their own
    manifest. The signer signs only if it matches CI's (spec §1): a compromised CI runner
    can't get its build signed.
-2. **Sign, offline.** Copy both manifests to the offline machine:
+2. **Sign, offline.** Use the [graphical signer](runbooks/release-key-ceremony.md#6-sign-each-release)
+   (`kyverify-release gui`) for a review before signing. Its output prefix includes the
+   channel, for example `kydrive-web-stable-42`. Use that prefix consistently in the
+   online steps below. For the CLI path, copy both manifests to the offline machine:
 
    ```bash
    kyverify-release sign -key /media/key/release.key \

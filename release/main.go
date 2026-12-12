@@ -2,6 +2,7 @@
 // manifests (spec §1). See docs/release-signing.md and
 // docs/runbooks/release-key-ceremony.md.
 //
+//	gui                                                  offline: Linux desktop signer
 //	check   -manifest M [-rebuilt R]                      app CI: validate, and compare a rebuild
 //	keygen  -out DIR                                     offline: make the release key
 //	sign    -key K -manifest M -rebuilt R -out PREFIX    offline: sign a release
@@ -46,7 +47,7 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: kyverify-release check|keygen|sign|submit|verify|publish|monitor|pins [flags]")
+		fmt.Fprintln(stderr, "usage: kyverify-release gui|check|keygen|sign|submit|verify|publish|monitor|pins [flags]")
 		return 1
 	}
 	err := dispatch(ctx, args[0], args[1:], stdout)
@@ -84,9 +85,15 @@ func trustFlags(fs *flag.FlagSet) func() (Trust, error) {
 	}
 }
 
+var desktop = func([]string, io.Writer) error {
+	return errors.New("the offline desktop requires Linux")
+}
+
 func dispatch(ctx context.Context, cmd string, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	switch cmd {
+	case "gui":
+		return desktop(args, out)
 	case "keygen":
 		dir := fs.String("out", "", "directory for release.key and release.pub (must not hold them yet)")
 		if err := fs.Parse(args); err != nil || *dir == "" {
@@ -133,15 +140,7 @@ func dispatch(ctx context.Context, cmd string, args []string, out io.Writer) err
 		if err != nil {
 			return err
 		}
-		env, req, err := signRelease(k, m)
-		if err != nil {
-			return err
-		}
-		if err := writeNew(*prefix+".signed.json", marshalEnvelope(env), 0o644); err != nil {
-			return err
-		}
-		if err := writeNew(*prefix+".req", leafRequestBytes(req), 0o644); err != nil {
-			os.Remove(*prefix + ".signed.json") // so a retry with the same prefix starts clean
+		if err := writeSignature(k, m, *prefix); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "signed %s %s sequence %s (min_sequence %s), commit %s\n",
@@ -342,4 +341,19 @@ func printPins(w io.Writer, t Trust) {
 		fmt.Fprintf(w, "    [%q, hexKey(%q)],\n", hex.EncodeToString(h[:]), hex.EncodeToString(wi.PublicKey[:]))
 	}
 	fmt.Fprintln(w, "  ]),\n  witnessThreshold: /* the policy's quorum, as one k-of-n group */,\n},")
+}
+
+func writeSignature(k releaseKey, m *Manifest, prefix string) error {
+	env, req, err := signRelease(k, m)
+	if err != nil {
+		return err
+	}
+	if err := writeNew(prefix+".signed.json", marshalEnvelope(env), 0o644); err != nil {
+		return err
+	}
+	if err := writeNew(prefix+".req", leafRequestBytes(req), 0o644); err != nil {
+		os.Remove(prefix + ".signed.json") // so a retry with the same prefix starts clean
+		return err
+	}
+	return nil
 }

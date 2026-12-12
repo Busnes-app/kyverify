@@ -1,7 +1,8 @@
 # Runbook: the offline release-key ceremony
 
-**Who:** the owner, alone (owner Q3: one offline key at launch). **When:** once, before the
-first signed release; then once per release for signing. **Nothing here has been done.**
+**Who:** the owner, alone (owner Q3: one offline key at launch). **When:** once before the
+first signed release, then once per release for signing. This procedure does not authorize
+production signing or a change to the extension’s trust pins.
 No agent creates or holds this key. Every place a real key goes is marked **REAL KEY GOES
 HERE**; until then the extension's pins are empty and verify nothing.
 
@@ -17,10 +18,19 @@ What comes out:
 
 - An offline machine: a laptop booted from a fresh Linux live USB, with Wi-Fi and Bluetooth
   off in firmware and no network cable. It never goes online afterwards.
-- Three USB drives: **KEY-A** and **KEY-B** (LUKS-encrypted, each with its own strong
-  passphrase, kept in two places), and **TRANSFER** (plain; carries only public files and
-  manifests).
-- An online machine with Go 1.27 and this repository.
+- Two fresh USB drives for **KEY-A** and **KEY-B**, plus a separate plain **TRANSFER**
+  drive for reviewed tools and public files. Never use either key drive for transfer.
+  The live boot medium is separate too. Allow ports for two drives and one token at once.
+  Remove the token after unlocking.
+- For the graphical flow, prepare the live system with system Python 3 and PyQt6
+  (`/usr/bin/python3 -I -c 'import PyQt6.QtWidgets'`), GNOME Disks or equivalent,
+  cryptsetup, libfido2 tools and matching versions of systemd-cryptenroll and
+  systemd-cryptsetup with FIDO2 support. Test the environment before the ceremony.
+  Disable disk swap, hibernation, networking and automatic cloud or disk backups.
+- Two Yubico Security Key NFC tokens for the optional FIDO2 unlock procedure below.
+  Use USB. The hybrid signing key lives on the encrypted drives.
+- Two online build hosts with the same Go 1.27 patch, Linux architecture, Python 3
+  and reviewed checkout. Keep a trusted copy of the expected binary hash on paper.
 
 ## 1. Build the tool (online), twice
 
@@ -29,44 +39,88 @@ On the online machine, from a reviewed `main` commit:
 ```bash
 git -C kyverify rev-parse HEAD                         # write this commit down
 cd kyverify/release
-CGO_ENABLED=0 GOFLAGS=-trimpath go build -o kyverify-release .
-sha256sum kyverify-release
+bash build-desktop.sh
 ```
 
 Build it again on a second machine from the same commit and compare the two `sha256sum`
-lines. They must match: with `-trimpath`, no cgo and the same `go version`, Go builds are
-reproducible (unproven for this tool until you do it). Copy `kyverify-release` to TRANSFER.
+lines. Stop on any difference. The binary embeds the desktop source and the vendored
+display name. Python and Qt come from the trusted live system. Copy only the verified
+`kyverify-release` executable to TRANSFER for this step.
+
+## Prepare both encrypted drives offline
+
+Do this **before** generating the signing key. In Disks, identify each fresh USB drive
+by capacity, model and physical removal/reinsertion. Formatting erases the selected
+volume. Use ext4 directly inside **LUKS2** with a different strong recovery passphrase
+on each drive. Choose an empty folder writable by the live user on each volume.
+Keep passphrases offline, apart from drives and tokens. A passphrase can unlock the
+drive on its own, even after token enrollment.
+
+To use the two security keys, set each token’s FIDO2 PIN with Yubico Authenticator
+offline. Connect only one at a time. Check that `systemd-cryptenroll --fido2-device=list`
+recognizes it and that `fido2-token -I /dev/hidrawN` lists `hmac-secret` for its actual
+device. Stop if either token lacks support. See the
+[systemd enrollment and compatibility notes](https://www.freedesktop.org/software/systemd/man/latest/systemd-cryptenroll.html).
+
+For each drive, unmount and lock it. Use `lsblk -o NAME,MODEL,SIZE,TRAN,FSTYPE,UUID,MOUNTPOINTS`
+to confirm the **outer** crypto_LUKS UUID. Replace `YOUR-LUKS-UUID` before running.
+Enroll each token separately on each drive, four enrollments total. Enter passphrases
+and PINs only into the system prompts.
+
+```bash
+volume=/dev/disk/by-uuid/YOUR-LUKS-UUID
+sudo cryptsetup luksDump "$volume" | grep '^Version'  # must show 2
+sudo systemd-cryptenroll --fido2-device=auto --fido2-with-client-pin=yes \
+  --fido2-with-user-presence=yes "$volume"
+```
+
+With the volume locked, test each token separately. Confirm PIN and touch work
+without falling back to the disk passphrase. Multiple enrollments may cause extra
+prompts. Test the recovery passphrase independently with both tokens unplugged.
+Keep all recovery slots. Never reset a token in response to an unlock failure.
+
+```bash
+sudo /usr/lib/systemd/systemd-cryptsetup attach verify-test "$volume" - fido2-device=auto
+# If the desktop mounted it automatically, unmount the filesystem before detaching.
+sudo /usr/lib/systemd/systemd-cryptsetup detach verify-test
+```
+
+For actual use, attach with distinct mapping names such as `verify-a` and `verify-b`.
+Mount each unlocked ext4 filesystem in Disks. Unmount first and detach its mapping
+when finished. The signer checks the mounted storage, not which unlock method was used.
+A token unlocks the drive for the whole mounted session. It does not approve each signature.
 
 ## 2. Make the key (offline)
 
-On the offline machine, with KEY-A unlocked and mounted at `/media/key-a`:
+On the trusted offline machine, copy the tool into the live user's home. Verify the
+hash against the paper record **before** execution. Remove TRANSFER.
 
 ```bash
-cp /media/transfer/kyverify-release ~/ && sha256sum ~/kyverify-release   # same hash as step 1
-~/kyverify-release keygen -out /media/key-a
+install -m 700 /media/transfer/kyverify-release ~/kyverify-release
+sha256sum ~/kyverify-release
 ```
 
-It prints three lines. Write them on paper and keep them with the drives:
+1. Unlock and mount both key drives. Run `~/kyverify-release gui` as the ordinary user.
+   The GUI refuses key operations with non-loopback network interfaces up, disk swap
+   enabled, or both folders on the same physical USB disk. These checks cannot establish
+   that the machine is trustworthy or that it stayed offline.
+2. Choose **Set up drives**, select KEY-A and KEY-B, verify the paths, then confirm
+   **Create key and backup** once. The tool generates one hybrid key, writes
+   `release.key` (0600) and `release.pub` on each drive, reopens both and compares
+   key IDs. Record the key ID, Sigsum key and Sigsum key hash on paper.
+3. If backup fails after creation, preserve KEY-A. Select it first and choose
+   **Back up existing key** with an empty destination on KEY-B. Never start a
+   second ceremony to repair a failed copy. Existing files are never replaced.
+4. Unmount and lock both. Reopen KEY-B alone and connect TRANSFER. Choose
+   **Export public key**, select KEY-B and TRANSFER, and confirm. Compare the displayed
+   ID with the paper record. Only `release.pub` is exported. Unmount and lock KEY-B.
+   Store the drives separately. Never carry `release.key` to TRANSFER, an online
+   machine, CI, a server or this repository.
 
-```text
-key id:           mldsa65+ed25519:<64 hex>
-sigsum key:       <64 hex>          # the Ed25519 half: the key Sigsum leaves are signed with
-sigsum key hash:  <64 hex>
-```
-
-`keygen` writes `release.key` (mode 0600) and `release.pub`, and refuses to overwrite either.
-Back up and copy out only the public half:
-
-```bash
-cp /media/key-a/release.key /media/key-b/release.key
-sha256sum /media/key-a/release.key /media/key-b/release.key    # the two must match
-cp /media/key-a/release.pub /media/transfer/release.pub
-sync && umount /media/key-a /media/key-b
-```
-
-Lock KEY-A and KEY-B. Store them in two separate places. `release.key` never touches
-TRANSFER, the online machine, CI, a server or this repository (`.gitignore` refuses
-`release.key` as a last guard).
+The original CLI remains available for experienced operators. Its `keygen` and
+`sign` commands do not enforce the GUI’s host and drive checks. Never run `keygen`
+after a successful setup. A legacy backup with only `release.key` also needs its
+matching `release.pub` before the GUI can use it.
 
 ## 3. Choose the Sigsum log and witnesses (online)
 
@@ -126,17 +180,17 @@ flow):
 1. Online: copy CI's `kyverify-manifest.json` and your independent rebuild's manifest to
    TRANSFER as `ci-manifest.json` and `rebuilt-manifest.json`. Run
    `kyverify-release check -manifest ci-manifest.json -rebuilt rebuilt-manifest.json`.
-2. Offline, with KEY-A unlocked:
-
-   ```bash
-   ~/kyverify-release sign -key /media/key-a/release.key \
-     -manifest /media/transfer/ci-manifest.json -rebuilt /media/transfer/rebuilt-manifest.json \
-     -out /media/transfer/<app>-<sequence>
-   umount /media/key-a
-   ```
-
-   Read the line it prints (app, channel, sequence, `min_sequence`, commit) and check it
-   against the release you mean to sign. Choosing `min_sequence` is your call (owner Q10).
+2. Offline, unlock either key drive. Open `~/kyverify-release gui` → **Sign release**.
+   Select its key folder and the TRANSFER folder containing the two named files.
+   Choose **Review release**. Compare the app, version, channel, source repository,
+   full commit, sequence, minimum sequence, digest and key ID against the release
+   record and paper fingerprint. Verify the rebuild was independent, the CSP passed
+   extension checks and the sequence and rollback floor follow feed policy. Matching
+   files alone cannot prove these. Choosing `min_sequence` is your call (owner Q10).
+   Acknowledge, choose **Sign release**, and confirm. The signer reads both files again
+   and refuses a change in the canonical digest or key ID. Carry only
+   `<app>-<channel>-<sequence>.signed.json` and the matching `.req` back.
+   Unmount and lock the key drive immediately.
 3. Online: `submit`, `verify`, then `publish` to the feed and upload the envelope to the
    GitHub release and the app servers' well-known path.
 
