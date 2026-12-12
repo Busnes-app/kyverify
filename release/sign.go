@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,19 +16,17 @@ import (
 	"sigsum.org/sigsum-go/pkg/types"
 )
 
-const keyFileType = "kyverify-release-key/1"
-
-// keyFile is the private release key: the two hybridsig seeds. It exists only on the
-// owner's offline machine (docs/runbooks/release-key-ceremony.md).
-type keyFile struct {
-	Type        string `json:"type"`
-	MLDSA65Seed string `json:"mldsa65_seed"`
-	Ed25519Seed string `json:"ed25519_seed"`
+type releaseKey struct {
+	priv *hybridsig.PrivateKey
 }
 
-type releaseKey struct {
-	priv   *hybridsig.PrivateKey
-	edSeed []byte
+// Drop the opaque library keys before leaving runtime/secret.Do. The
+// runtime handles their inaccessible backing allocations during collection.
+func (k *releaseKey) destroy() {
+	if k.priv != nil {
+		*k.priv = hybridsig.PrivateKey{}
+		k.priv = nil
+	}
 }
 
 func (k releaseKey) public() *hybridsig.PublicKey { return k.priv.Public() }
@@ -58,50 +55,8 @@ func writeNew(path string, data []byte, mode os.FileMode) (err error) {
 	return f.Close()
 }
 
-func generateKey(dir string) (releaseKey, error) {
-	priv, err := hybridsig.Generate()
-	if err != nil {
-		return releaseKey{}, err
-	}
-	m, e := priv.Seeds()
-	kf, _ := json.MarshalIndent(keyFile{keyFileType, hex.EncodeToString(m), hex.EncodeToString(e)}, "", "  ")
-	if err := writeNew(dir+"/release.key", append(kf, '\n'), 0o600); err != nil {
-		return releaseKey{}, err
-	}
-	pub := base64.StdEncoding.EncodeToString(priv.Public().Bytes()) + "\n"
-	if err := writeNew(dir+"/release.pub", []byte(pub), 0o644); err != nil {
-		os.Remove(dir + "/release.key") // never leave a private key without its public key
-		return releaseKey{}, err
-	}
-	return releaseKey{priv, e}, nil
-}
-
-func readKey(path string) (releaseKey, error) {
-	st, err := os.Stat(path)
-	if err != nil {
-		return releaseKey{}, err
-	}
-	if st.Mode().Perm()&0o077 != 0 {
-		return releaseKey{}, fmt.Errorf("%s is readable by other users; chmod 600 it", path)
-	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return releaseKey{}, err
-	}
-	var kf keyFile
-	if err := decodeStrict(b, &kf); err != nil || kf.Type != keyFileType {
-		return releaseKey{}, fmt.Errorf("%s is not a %s file", path, keyFileType)
-	}
-	m, err1 := hex.DecodeString(kf.MLDSA65Seed)
-	e, err2 := hex.DecodeString(kf.Ed25519Seed)
-	if err1 != nil || err2 != nil {
-		return releaseKey{}, errors.New("key seeds must be hex")
-	}
-	priv, err := hybridsig.FromSeeds(m, e)
-	if err != nil {
-		return releaseKey{}, err
-	}
-	return releaseKey{priv, e}, nil
+func publicBytes(k releaseKey) []byte {
+	return []byte(base64.StdEncoding.EncodeToString(k.public().Bytes()) + "\n")
 }
 
 // readPublicKeys reads base64 hybridsig public keys, one per file.
@@ -177,9 +132,11 @@ func signRelease(key releaseKey, m *Manifest) (Envelope, requests.Leaf, error) {
 	if err != nil {
 		return Envelope{}, requests.Leaf{}, err
 	}
-	var seed crypto.PrivateKey
-	copy(seed[:], key.edSeed)
-	signer := crypto.NewEd25519Signer(&seed)
+	ml, ed := key.priv.Seeds()
+	defer clear(ml)
+	defer clear(ed)
+	signer := crypto.NewEd25519Signer((*crypto.PrivateKey)(ed))
+	defer func() { *signer = crypto.Ed25519Signer{} }()
 	if signer.Public() != edPublic(key.public()) {
 		return Envelope{}, requests.Leaf{}, errors.New("internal: Ed25519 seed does not match the hybrid key")
 	}

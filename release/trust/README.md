@@ -4,7 +4,7 @@
 log monitor check against. It is empty until the owner's offline key ceremony
 ([`docs/runbooks/release-key-ceremony.md`](../../docs/runbooks/release-key-ceremony.md)):
 
-- `release.pub`: the Ky release signer's public key (base64 hybridsig), from `keygen`.
+- `release.pub`: the Ky release signer's public key (base64 hybridsig), from `terminal export`.
 - `sigsum.policy`: the Sigsum log and witnesses, in Sigsum's policy format, with one
   k-of-n witness group.
 
