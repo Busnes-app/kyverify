@@ -80,20 +80,25 @@ go run github.com/Busnes-app/kyverify/release@<kyverify commit> check \
 1. **Independent rebuild.** Someone other than CI rebuilds the tag and makes their own
    manifest. The signer signs only if it matches CI's (spec §1): a compromised CI runner
    can't get its build signed.
-2. **Sign, offline.** Copy both manifests to the offline machine:
+2. **Sign, offline.** Copy the manifests to TRANSFER as `ci-manifest.json` and
+   `rebuilt-manifest.json`. Optionally compare them with `kyverify-release gui` on the
+   preparation host. Keep the key drives disconnected there. Follow the
+   [console procedure](runbooks/release-key-ceremony.md#6-sign-each-release) on a
+   clean offline boot with the verified signer. Substitute the actual mount paths.
 
    ```bash
-   kyverify-release sign -key /media/key/release.key \
-     -manifest ci-manifest.json -rebuilt rebuilt-manifest.json -out kydrive-web-42
+   ~/kyverify-release terminal sign /media/key-a /media/transfer
    ```
 
-   This writes `kydrive-web-42.signed.json` (manifest, hybridsig under the domain
-   `kyverify-release-v1`) and `kydrive-web-42.req` (the Sigsum add-leaf request, signed by
-   the key's Ed25519 half). It never overwrites a file.
+   Check the release and key on the console before approving. For a stable Drive
+   release at sequence 42 this writes `kydrive-web-stable-42.signed.json` (manifest,
+   hybridsig under the domain `kyverify-release-v1`) and `kydrive-web-stable-42.req`
+   (the Sigsum add-leaf request, signed by the key's Ed25519 half). It never overwrites
+   a file. The standalone `sign` and `keygen` commands are retired.
 3. **Log, online.** Carry only those two files back, then:
 
    ```bash
-   kyverify-release submit -signed kydrive-web-42.signed.json -req kydrive-web-42.req \
+   kyverify-release submit -signed kydrive-web-stable-42.signed.json -req kydrive-web-stable-42.req \
      -release-pub release/trust/release.pub -policy release/trust/sigsum.policy \
      -out kydrive-web-42.json
    ```

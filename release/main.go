@@ -2,9 +2,9 @@
 // manifests (spec §1). See docs/release-signing.md and
 // docs/runbooks/release-key-ceremony.md.
 //
+//	terminal create|backup|export|sign KEY_DIR SECOND_DIR  offline: approve in a Linux terminal
+//	gui                                                  Linux: compare public manifests
 //	check   -manifest M [-rebuilt R]                      app CI: validate, and compare a rebuild
-//	keygen  -out DIR                                     offline: make the release key
-//	sign    -key K -manifest M -rebuilt R -out PREFIX    offline: sign a release
 //	submit  -signed S -req Q -policy P -out E            online: log it in Sigsum
 //	verify  -release-pub F -policy P ENVELOPE...         check envelopes like KyVerify
 //	publish -release-pub F -policy P -feed DIR ENVELOPE  add a release to the feed
@@ -46,7 +46,7 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: kyverify-release check|keygen|sign|submit|verify|publish|monitor|pins [flags]")
+		fmt.Fprintln(stderr, "usage: kyverify-release gui|terminal|check|submit|verify|publish|monitor|pins [flags]")
 		return 1
 	}
 	err := dispatch(ctx, args[0], args[1:], stdout)
@@ -84,22 +84,17 @@ func trustFlags(fs *flag.FlagSet) func() (Trust, error) {
 	}
 }
 
+var desktop = func(string, []string, io.Writer) error {
+	return errors.New("the offline desktop requires Linux")
+}
+
 func dispatch(ctx context.Context, cmd string, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	switch cmd {
-	case "keygen":
-		dir := fs.String("out", "", "directory for release.key and release.pub (must not hold them yet)")
-		if err := fs.Parse(args); err != nil || *dir == "" {
-			return errors.New("-out is required")
-		}
-		k, err := generateKey(*dir)
-		if err != nil {
-			return err
-		}
-		ed := edPublic(k.public())
-		fmt.Fprintf(out, "key id:           %s\nsigsum key:       %s\nsigsum key hash:  %x\n",
-			k.public().ID(), hex.EncodeToString(ed[:]), crypto.HashBytes(ed[:]))
-		return nil
+	case "gui", "terminal":
+		return desktop(cmd, args, out)
+	case "keygen", "sign":
+		return errors.New("use terminal create or terminal sign on the offline Linux console")
 
 	case "check":
 		ci := fs.String("manifest", "", "manifest to validate")
@@ -115,37 +110,6 @@ func dispatch(ctx context.Context, cmd string, args []string, out io.Writer) err
 			return err
 		}
 		fmt.Fprintf(out, "ok: %s %s sequence %s, canonical sha256 %x\n", m.App, m.Channel, m.Sequence, leafMessage(m))
-		return nil
-
-	case "sign":
-		keyPath := fs.String("key", "", "private release key file")
-		ci := fs.String("manifest", "", "manifest from the release CI")
-		rebuilt := fs.String("rebuilt", "", "manifest from the independent rebuild")
-		prefix := fs.String("out", "", "output prefix: writes PREFIX.signed.json and PREFIX.req")
-		if err := fs.Parse(args); err != nil || *keyPath == "" || *ci == "" || *rebuilt == "" || *prefix == "" {
-			return errors.New("-key, -manifest, -rebuilt and -out are required")
-		}
-		k, err := readKey(*keyPath)
-		if err != nil {
-			return err
-		}
-		m, err := readManifestPair(*ci, *rebuilt)
-		if err != nil {
-			return err
-		}
-		env, req, err := signRelease(k, m)
-		if err != nil {
-			return err
-		}
-		if err := writeNew(*prefix+".signed.json", marshalEnvelope(env), 0o644); err != nil {
-			return err
-		}
-		if err := writeNew(*prefix+".req", leafRequestBytes(req), 0o644); err != nil {
-			os.Remove(*prefix + ".signed.json") // so a retry with the same prefix starts clean
-			return err
-		}
-		fmt.Fprintf(out, "signed %s %s sequence %s (min_sequence %s), commit %s\n",
-			m.App, m.Channel, m.Sequence, m.MinSequence, m.Source.Commit)
 		return nil
 
 	case "submit":
@@ -342,4 +306,19 @@ func printPins(w io.Writer, t Trust) {
 		fmt.Fprintf(w, "    [%q, hexKey(%q)],\n", hex.EncodeToString(h[:]), hex.EncodeToString(wi.PublicKey[:]))
 	}
 	fmt.Fprintln(w, "  ]),\n  witnessThreshold: /* the policy's quorum, as one k-of-n group */,\n},")
+}
+
+func writeSignature(k releaseKey, m *Manifest, prefix string) error {
+	env, req, err := signRelease(k, m)
+	if err != nil {
+		return err
+	}
+	if err := writeNew(prefix+".signed.json", marshalEnvelope(env), 0o644); err != nil {
+		return err
+	}
+	if err := writeNew(prefix+".req", leafRequestBytes(req), 0o644); err != nil {
+		os.Remove(prefix + ".signed.json") // so a retry with the same prefix starts clean
+		return err
+	}
+	return nil
 }

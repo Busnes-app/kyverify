@@ -4,6 +4,7 @@ go 1.27
 
 require (
 	github.com/Busnes-app/ky-primitives v0.13.1
+	golang.org/x/sys v0.50.0
 	sigsum.org/sigsum-go v1.0.0
 )
 
