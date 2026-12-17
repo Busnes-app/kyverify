@@ -38,7 +38,7 @@ export const PERMISSION_MISSING_TITLE =
 
 export function getNotVerifiedNoticeCopy(origin: string): string {
   if (isBuiltinHostedOrigin(origin)) {
-    return `Code not verified: you're trusting ${SUITE_NAME}'s servers for this page.`;
+    return `Code not verified: you're trusting ${SUITE_NAME}'s server for this page.`;
   }
   return "Code not verified: you're trusting this server for this page.";
 }
