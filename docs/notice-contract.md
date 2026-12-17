@@ -68,7 +68,7 @@ No key material or crypto verb exists on this interface in Phase 1.
 
 | Condition | Exact copy |
 | --- | --- |
-| Not verified (hosted Krotri origin) | `Code not verified: you're trusting Krotri's servers for this page.` |
+| Not verified (hosted Krotri origin) | `Code not verified: you're trusting Krotri's server for this page.` |
 | Not verified (self-hosted origin) | `Code not verified: you're trusting this server for this page.` |
 | Verified (Firefox) | `Verified by Krotri Verify. Check the shield in your toolbar.` |
 | Verified (Chrome or Edge) | `Scripts verified by Krotri Verify. Check the shield in your toolbar.` |
