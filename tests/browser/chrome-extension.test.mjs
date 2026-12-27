@@ -764,7 +764,7 @@ try {
   assert.equal(e2eResult.readyStatus?.sequence, 42);
   assert.equal(
     e2eResult.readyStatus?.noticeCopy,
-    `Scripts verified by ${PRODUCT_NAME}. Check the shield in your toolbar.`,
+    "Code verified",
   );
   assert.equal(e2eResult.portStatus?.ok, true);
   assert.equal(e2eResult.portStatus?.status?.verified, true);

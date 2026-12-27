@@ -504,15 +504,13 @@ The in-page text below is a convenience. A hostile page can draw anything, inclu
 
 ### Product copy
 
-The copy calls KyVerify by its display name, **Zentri Verify**, everywhere. The notice names
-the server the user trusts: "Zentri" appears in it only on the hosted service's origins, which
-KyVerify and the apps know from the built-in list (§1).
+The copy calls KyVerify by its display name, **Zentri Verify**, everywhere. A page carries no
+warning while it is unverified; a loud warning is for a failed check only.
 
 | Where | When | Copy |
 | --- | --- | --- |
-| Page header, wherever encrypted content is shown; always on, not dismissable | No KyVerify, or the page isn't verified | Hosted: **"Code not verified: you're trusting Zentri's server for this page."** Self-hosted: **"Code not verified: you're trusting this server for this page."** |
-| Page header | Verified, Firefox | **"Verified by Zentri Verify. Check the shield in your toolbar."** |
-| Page header | Verified, Chrome or Edge | **"Scripts verified by Zentri Verify. Check the shield in your toolbar."** |
+| Page header | No KyVerify, or the page isn't verified | No notice. Each app explains in its encryption settings what a browser user trusts. |
+| Page header | Verified | **"Code verified"** |
 | KyVerify pop-up | Green shield, Firefox | "This page's code, layout and styles match release `<version>` of `<app>`, signed and publicly logged." |
 | KyVerify pop-up | Green shield, Chrome or Edge | "This page's scripts match release `<version>` of `<app>`, signed and publicly logged. **Chrome and Edge don't let Zentri Verify check the page's HTML and CSS.** The server could still change the page's text and layout, and anything you type into the page goes to the server. Your keys never leave Zentri Verify." |
 | KyVerify first run, and user help | Chrome and Edge installs | The same limit, in one sentence: "On Chrome and Edge, Zentri Verify checks scripts, but not HTML and CSS." |

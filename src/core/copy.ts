@@ -4,7 +4,7 @@
  */
 
 import { PRODUCT_NAME, SUITE_NAME } from "../config/brand.js";
-import { isBuiltinHostedOrigin, KY_APP_LABELS, type KyAppId } from "../config/origins.js";
+import { KY_APP_LABELS, type KyAppId } from "../config/origins.js";
 
 export type SupportedBrowserKind = "chrome" | "edge" | "firefox";
 
@@ -36,19 +36,8 @@ export const PERMISSION_MISSING_COPY =
 export const PERMISSION_MISSING_TITLE =
   `${PRODUCT_NAME}: Can't verify — host permission not granted`;
 
-export function getNotVerifiedNoticeCopy(origin: string): string {
-  if (isBuiltinHostedOrigin(origin)) {
-    return `Code not verified: you're trusting ${SUITE_NAME}'s server for this page.`;
-  }
-  return "Code not verified: you're trusting this server for this page.";
-}
-
-export function getVerifiedNoticeCopy(browserKind: SupportedBrowserKind): string {
-  if (browserKind === "firefox") {
-    return `Verified by ${PRODUCT_NAME}. Check the shield in your toolbar.`;
-  }
-  return `Scripts verified by ${PRODUCT_NAME}. Check the shield in your toolbar.`;
-}
+/** The in-page line while verified. There is none while unverified. */
+export const VERIFIED_NOTICE_COPY = "Code verified";
 
 export function getPopupVerifiedCopy(params: {
   readonly browserKind: SupportedBrowserKind;

@@ -4,7 +4,7 @@ This document defines the Phase 1 protocol between Ky web apps (`kydrive-web`, `
 
 ## Trust model
 
-The authoritative verdict lives in Krotri Verify's browser-owned UI (toolbar shield, pop-up, and browser notifications). A web page can draw any text, so in-page copy always directs users to check the toolbar shield.
+The authoritative verdict lives in Krotri Verify's browser-owned UI (toolbar shield, pop-up, and browser notifications). A web page can draw any text, so its "Code verified" line proves nothing by itself: the toolbar shield is what counts.
 
 - Non-enrolled origins never receive a content script or any signal.
 - Krotri Verify declares no `web_accessible_resources` and no `externally_connectable` for web origins.
@@ -38,13 +38,13 @@ The authoritative verdict lives in Krotri Verify's browser-owned UI (toolbar shi
        channel: "stable" | "beta",
        sequence: 42,
        commit: "<40-hex>",
-       noticeCopy: "Verified by Krotri Verify. Check the shield in your toolbar.",
+       noticeCopy: "Code verified",
        chromeHtmlCssLimit: false
      }
    }
    ```
 
-4. If Krotri Verify is absent, the origin is not enrolled, or the document failed verification, no reply is sent. The web app keeps showing the "code not verified" notice.
+4. If Krotri Verify is absent, the origin is not enrolled, or the document failed verification, no reply is sent. The web app shows no notice: an unverified page looks like any page without Krotri Verify. Each app explains in its encryption settings what a browser user trusts.
 
 ## Port verbs (Phase 1)
 
@@ -68,8 +68,6 @@ No key material or crypto verb exists on this interface in Phase 1.
 
 | Condition | Exact copy |
 | --- | --- |
-| Not verified (hosted Krotri origin) | `Code not verified: you're trusting Krotri's server for this page.` |
-| Not verified (self-hosted origin) | `Code not verified: you're trusting this server for this page.` |
-| Verified (Firefox) | `Verified by Krotri Verify. Check the shield in your toolbar.` |
-| Verified (Chrome or Edge) | `Scripts verified by Krotri Verify. Check the shield in your toolbar.` |
+| Not verified | No notice. |
+| Verified | `Code verified` |
 | `require_kyverify` active and unverified | `Your organisation requires Krotri Verify to open encrypted content.` |

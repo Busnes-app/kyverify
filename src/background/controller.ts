@@ -32,7 +32,7 @@ import {
   type DocumentVerdictState,
   type SenderContext,
 } from "../core/boundary.js";
-import { getVerifiedNoticeCopy, type SupportedBrowserKind } from "../core/copy.js";
+import { VERIFIED_NOTICE_COPY, type SupportedBrowserKind } from "../core/copy.js";
 import {
   classifyResourceType,
   isPathListedInManifests,
@@ -1179,7 +1179,7 @@ export class KyVerifyController {
       channel: verdict.channel,
       sequence: verdict.sequence,
       commit: verdict.commit,
-      noticeCopy: getVerifiedNoticeCopy(this.browserInfo.name),
+      noticeCopy: VERIFIED_NOTICE_COPY,
       chromeHtmlCssLimit: this.browserInfo.name !== "firefox",
     };
   }
