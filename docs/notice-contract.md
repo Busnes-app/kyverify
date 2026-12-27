@@ -38,7 +38,7 @@ The authoritative verdict lives in Krotri Verify's browser-owned UI (toolbar shi
        channel: "stable" | "beta",
        sequence: 42,
        commit: "<40-hex>",
-       noticeCopy: "Code verified", // Chrome and Edge: see the copy table
+       noticeCopy: "Code verified. Check the shield in your toolbar.", // Chrome and Edge: see the copy table
        chromeHtmlCssLimit: false
      }
    }
@@ -69,6 +69,6 @@ No key material or crypto verb exists on this interface in Phase 1.
 | Condition | Exact copy |
 | --- | --- |
 | Not verified | No notice. |
-| Verified (Firefox) | `Code verified` |
+| Verified (Firefox) | `Code verified. Check the shield in your toolbar.` |
 | Verified (Chrome or Edge, scripts only) | `Scripts verified. Check the shield in your toolbar.` |
 | `require_kyverify` active and unverified | `Your organisation requires Krotri Verify to open encrypted content.` |

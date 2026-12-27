@@ -42,7 +42,7 @@ export const PERMISSION_MISSING_TITLE =
  */
 export function getVerifiedNoticeCopy(browserKind: SupportedBrowserKind): string {
   return browserKind === "firefox"
-    ? "Code verified"
+    ? "Code verified. Check the shield in your toolbar."
     : "Scripts verified. Check the shield in your toolbar.";
 }
 
