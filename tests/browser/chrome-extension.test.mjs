@@ -764,8 +764,9 @@ try {
   assert.equal(e2eResult.readyStatus?.sequence, 42);
   assert.equal(
     e2eResult.readyStatus?.noticeCopy,
-    "Code verified",
+    "Scripts verified. Check the shield in your toolbar.",
   );
+  assert.equal(e2eResult.readyStatus?.chromeHtmlCssLimit, true);
   assert.equal(e2eResult.portStatus?.ok, true);
   assert.equal(e2eResult.portStatus?.status?.verified, true);
 

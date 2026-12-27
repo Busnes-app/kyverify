@@ -4,7 +4,7 @@ This document defines the Phase 1 protocol between Ky web apps (`kydrive-web`, `
 
 ## Trust model
 
-The authoritative verdict lives in Krotri Verify's browser-owned UI (toolbar shield, pop-up, and browser notifications). A web page can draw any text, so its "Code verified" line proves nothing by itself: the toolbar shield is what counts.
+The authoritative verdict lives in Krotri Verify's browser-owned UI (toolbar shield, pop-up, and browser notifications). A web page can draw any text, so its "Code verified" or "Scripts verified" line proves nothing by itself: the toolbar shield is what counts.
 
 - Non-enrolled origins never receive a content script or any signal.
 - Krotri Verify declares no `web_accessible_resources` and no `externally_connectable` for web origins.
@@ -38,7 +38,7 @@ The authoritative verdict lives in Krotri Verify's browser-owned UI (toolbar shi
        channel: "stable" | "beta",
        sequence: 42,
        commit: "<40-hex>",
-       noticeCopy: "Code verified",
+       noticeCopy: "Code verified", // Chrome and Edge: see the copy table
        chromeHtmlCssLimit: false
      }
    }
@@ -69,5 +69,6 @@ No key material or crypto verb exists on this interface in Phase 1.
 | Condition | Exact copy |
 | --- | --- |
 | Not verified | No notice. |
-| Verified | `Code verified` |
+| Verified (Firefox) | `Code verified` |
+| Verified (Chrome or Edge, scripts only) | `Scripts verified. Check the shield in your toolbar.` |
 | `require_kyverify` active and unverified | `Your organisation requires Krotri Verify to open encrypted content.` |

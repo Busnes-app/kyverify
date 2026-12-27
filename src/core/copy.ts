@@ -36,8 +36,15 @@ export const PERMISSION_MISSING_COPY =
 export const PERMISSION_MISSING_TITLE =
   `${PRODUCT_NAME}: Can't verify — host permission not granted`;
 
-/** The in-page line while verified. There is none while unverified. */
-export const VERIFIED_NOTICE_COPY = "Code verified";
+/**
+ * The in-page line while verified. There is none while unverified.
+ * Chrome and Edge let us check scripts only, so their line must not say "code".
+ */
+export function getVerifiedNoticeCopy(browserKind: SupportedBrowserKind): string {
+  return browserKind === "firefox"
+    ? "Code verified"
+    : "Scripts verified. Check the shield in your toolbar.";
+}
 
 export function getPopupVerifiedCopy(params: {
   readonly browserKind: SupportedBrowserKind;
