@@ -282,7 +282,7 @@ function initBridge(): void {
         window.postMessage(readyMessage, window.location.origin, [pagePort]);
       })
       .catch(() => {
-        // Fail silently; page keeps showing "Code not verified".
+        // Fail silently; the page shows no notice.
       });
   });
 }
